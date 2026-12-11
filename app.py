@@ -1,15 +1,19 @@
-"""app.py — E2EE-мессенджер с приглашениями по ссылке."""
-import json, os, time, random
+"""app.py — E2EE-мессенджер с регистрацией и проверкой имен."""
+import json, os, time, re
 import streamlit as st
 from streamlit_autorefresh import st_autorefresh
 
 from client.messenger import Messenger, SecurityError, WireMessage
 from server.relay import RelayServer
 
-# ---------- persisted client state ----------
+# 👇👇👇 ВАШЕ ИМЯ ДЛЯ ПРАВ АДМИНА 👇👇👇
+# Обязательно поменяйте на ваше имя (например, "boss" или "admin_ivan")
+ADMIN_USERNAME = "admin"
+# 👆👆👆 -------------------------- 👆👆👆
+
+# ---------- Настройка хранилища ----------
 STATE_DIR = os.path.join(os.path.dirname(__file__), "client_state")
 os.makedirs(STATE_DIR, exist_ok=True)
-
 def _path(uid): return os.path.join(STATE_DIR, f"{uid}.json")
 
 def load_client_state(uid):
@@ -28,11 +32,76 @@ def save_client_state(uid, messenger, history, peers):
                 "history": {p: [list(x) for x in h] for p, h in history.items()},
                 "peers": peers,
             }, f)
-    except Exception as e:
-        st.error(f"Ошибка сохранения локального состояния: {e}")
+    except Exception:
+        pass
 
-def _valid_uid(value) -> bool:
-    return bool(value) and isinstance(value, str) and value.isdigit() and len(value) == 6
+def _valid_username(value) -> bool:
+    if not value or not isinstance(value, str): return False
+    return bool(re.match(r"^[a-zA-Z0-9_]{3,20}$", value))
+
+# Инициализируем сервер ДО экрана входа, чтобы проверять имена
+server = RelayServer()
+
+# ---------- UI ----------
+st.set_page_config(page_title="SecureChat E2EE", page_icon="🔒", layout="wide")
+st.markdown("""
+<style>
+.stChatMessage { border-radius: 12px !important; padding: 8px 12px !important; margin-bottom: 8px !important; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background: #2b5278; color: white; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) { background: #1f2226; color: white; }
+div.stButton > button { text-align: left; justify-content: flex-start; }
+</style>
+""", unsafe_allow_html=True)
+
+# ---------- ЭКРАН ВХОДА / РЕГИСТРАЦИИ ----------
+uid = st.query_params.get("uid")
+
+if not _valid_username(uid):
+    st.title("🔒 Добро пожаловать в SecureChat")
+
+    tab_reg, tab_login = st.tabs(["🆕 Регистрация", "🔑 Вход"])
+
+    with tab_reg:
+        st.markdown("Придумайте уникальное имя (латиница, цифры, от 3 до 20 символов).")
+        new_name = st.text_input("Ваше новое имя:", placeholder="например, alex")
+
+        if st.button("Зарегистрироваться", type="primary", use_container_width=True):
+            new_name = new_name.strip()
+            if not _valid_username(new_name):
+                st.error("Имя должно быть от 3 до 20 символов (только английские буквы, цифры и _)")
+            else:
+                # ПРОВЕРКА: ЗАНЯТО ЛИ ИМЯ
+                is_taken = os.path.exists(_path(new_name)) or (server.fetch_bundle(new_name) is not None)
+
+                if is_taken:
+                    st.error(f"❌ Имя **'{new_name}'** уже занято другим пользователем! Придумайте другое.")
+                else:
+                    st.query_params["uid"] = new_name
+                    st.rerun()
+
+    with tab_login:
+        st.markdown("Введите имя, под которым вы уже регистрировались.")
+        old_name = st.text_input("Ваше имя:", placeholder="например, alex")
+
+        if st.button("Войти", type="primary", use_container_width=True):
+            old_name = old_name.strip()
+            if not _valid_username(old_name):
+                st.error("Некорректное имя.")
+            else:
+                # ПРОВЕРКА: СУЩЕСТВУЕТ ЛИ ТАКОЕ ИМЯ
+                is_registered = os.path.exists(_path(old_name)) or (server.fetch_bundle(old_name) is not None)
+
+                if not is_registered:
+                    st.error(f"❌ Имя **'{old_name}'** не найдено. Сначала зарегистрируйтесь.")
+                else:
+                    st.query_params["uid"] = old_name
+                    st.rerun()
+
+    # Если пользователь не вошел, останавливаем выполнение
+    st.stop()
+
+# ---------- ОСНОВНОЙ КОД (ПОСЛЕ ВХОДА) ----------
+is_admin = (uid == ADMIN_USERNAME)
 
 def process_invite(raw_input, uid, messenger, peers, history, server):
     if not raw_input: return
@@ -41,8 +110,8 @@ def process_invite(raw_input, uid, messenger, peers, history, server):
     else:
         target_id = raw_input.strip()
 
-    if not _valid_uid(target_id):
-        st.error("Некорректный ID приглашения. Нужен 6-значный цифровой код.")
+    if not _valid_username(target_id):
+        st.error("Некорректное имя приглашения.")
         return
 
     if target_id == uid:
@@ -51,7 +120,7 @@ def process_invite(raw_input, uid, messenger, peers, history, server):
 
     bundle = server.fetch_bundle(target_id)
     if not bundle:
-        st.error("Пользователь с таким ID не найден на сервере (возможно, сервер перезагрузился).")
+        st.error(f"Пользователь с именем '{target_id}' не найден на сервере.")
         return
 
     try:
@@ -65,27 +134,7 @@ def process_invite(raw_input, uid, messenger, peers, history, server):
     except SecurityError as e:
         st.error(str(e))
 
-# ---------- UI ----------
-st.set_page_config(page_title="SecureChat E2EE", page_icon="🔒", layout="wide")
-st.markdown("""
-<style>
-.stChatMessage { border-radius: 12px !important; padding: 8px 12px !important; margin-bottom: 8px !important; }
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background: #2b5278; color: white; }
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) { background: #1f2226; color: white; }
-div.stButton > button { text-align: left; justify-content: flex-start; }
-</style>
-""", unsafe_allow_html=True)
-
-# ---------- identity (URL-persisted) ----------
-uid = st.query_params.get("uid")
-if not _valid_uid(uid):
-    uid = str(random.randint(100000, 999999))
-    st.query_params["uid"] = uid
-    st.rerun()
-
-server = RelayServer()
-
-# ---------- messenger state ----------
+# Загрузка состояния мессенджера
 if "messenger" not in st.session_state or st.session_state.messenger.user_id != uid:
     saved = load_client_state(uid)
     if saved:
@@ -102,22 +151,20 @@ messenger: Messenger = st.session_state.messenger
 history: dict = st.session_state.history
 peers: list = st.session_state.peers
 
-# Отправляем пульс и ключи (ОПТИМИЗИРОВАНО: только раз в сессию)
 try:
     server.heartbeat(uid)
     if "bundle_published" not in st.session_state:
         server.publish_bundle(uid, messenger.publish_bundle())
         st.session_state.bundle_published = True
-except Exception as e:
-    st.warning(f"Ошибка связи с сервером (возможно, база перегружена): {e}")
+except Exception:
+    pass
 
-# Обработка перехода по прямой ссылке (?peer=123456)
 if "peer" in st.query_params:
     invited_id = st.query_params["peer"]
     del st.query_params["peer"]
     process_invite(invited_id, uid, messenger, peers, history, server)
 
-# ---------- poll incoming ----------
+# ---------- ПОЛУЧЕНИЕ СООБЩЕНИЙ ----------
 try:
     incoming = server.fetch(uid)
     if incoming:
@@ -132,42 +179,49 @@ try:
                     history[msg.sender].append(("in", text, time.time()))
                 except SecurityError as e:
                     history[msg.sender].append(("err", str(e), time.time()))
-            except Exception as e:
-                st.warning(f"Ошибка формата пакета: {e}")
+            except Exception:
+                pass
         save_client_state(uid, messenger, history, peers)
         st.rerun()
-except Exception as e:
-    pass # Игнорируем ошибки пулинга, чтобы приложение не падало
+except Exception:
+    pass
 
-# ---------- sidebar ----------
+# ---------- БОКОВАЯ ПАНЕЛЬ ----------
 with st.sidebar:
     st.title("🔒 SecureChat")
 
-    try:
-        stats = server.stats()
-        col1, col2 = st.columns(2)
-        col1.metric("Всего", stats.get("total", 0))
-        col2.metric("Онлайн", stats.get("online", 0))
-    except:
-        st.caption("Статистика сервера недоступна")
+    if is_admin:
+        try:
+            stats = server.stats()
+            col1, col2 = st.columns(2)
+            col1.metric("Всего", stats.get("total", 0))
+            col2.metric("Онлайн", stats.get("online", 0))
+        except:
+            pass
 
-    with st.expander("🖥️ Сервер (Сброс)"):
-        if st.button("🗑️ Очистить базу данных", type="primary", use_container_width=True):
-            try:
-                server.clear_db()
-                for f in os.listdir(STATE_DIR):
-                    os.remove(os.path.join(STATE_DIR, f))
-                st.query_params.clear()
-                st.rerun()
-            except Exception as e:
-                st.error(f"Не удалось очистить: {e}")
+        with st.expander("🖥️ Сервер (Сброс) - Админ"):
+            if st.button("🗑️ Очистить базу данных", type="primary", use_container_width=True):
+                try:
+                    server.clear_db()
+                    for f in os.listdir(STATE_DIR):
+                        os.remove(os.path.join(STATE_DIR, f))
+                    st.query_params.clear()
+                    st.session_state.clear()
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Не удалось очистить: {e}")
 
-    with st.expander("🪪 Мой профиль и ссылка", expanded=True):
-        st.caption(f"Ваш цифровой ID: **{uid}**")
-        st.caption(f"🔑 Отпечаток: `{messenger.my_fingerprint()[:16]}…`")
-        st.error("⚠️ **ВНИМАНИЕ!** Не копируйте ссылку из адресной строки браузера (с `?uid=...`). Друг зайдет под вашим аккаунтом.")
-        st.success(f"✅ **Ваша ссылка для друга:**\n`https://[ваш-сайт].streamlit.app/?peer={uid}`")
-        st.text_input("Параметр для ссылки:", value=f"?peer={uid}", disabled=True, key="share_url")
+    with st.expander(f"🪪 Профиль: {uid}", expanded=True):
+        if is_admin:
+            st.success(f"✅ **Ваша ссылка для друга:**\n`https://[ваш-сайт].streamlit.app/?peer={uid}`")
+            st.text_input("Параметр для ссылки:", value=f"?peer={uid}", disabled=True)
+        else:
+            st.info("Вы можете отправлять сообщения. Чтобы пригласить кого-то, попросите у него ссылку вида `?peer=...`")
+
+        if st.button("🚪 Выйти / Сменить имя"):
+            st.query_params.clear()
+            st.session_state.clear()
+            st.rerun()
 
     st.subheader("💬 Ваши чаты")
 
@@ -175,7 +229,7 @@ with st.sidebar:
         st.session_state.active_peer = peers[0] if peers else None
 
     if not peers:
-        st.info("Нет чатов. Добавьте друга на главном экране.")
+        st.info("Нет чатов.")
     else:
         for p in peers:
             is_active = (st.session_state.active_peer == p)
@@ -184,7 +238,7 @@ with st.sidebar:
                 st.session_state.active_peer = p
                 st.rerun()
 
-# ---------- main ----------
+# ---------- ГЛАВНЫЙ ЭКРАН ----------
 active = st.session_state.get("active_peer")
 
 if not active and peers:
@@ -193,16 +247,32 @@ if not active and peers:
 
 if not active:
     st.title("👋 Добро пожаловать в SecureChat")
-    st.markdown("Этот мессенджер использует **сквозное шифрование**. Сервер не видит ваши сообщения.")
+    st.markdown("Этот мессенджер использует **сквозное шифрование**.")
     st.divider()
-    st.subheader("Начать новый чат")
 
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        new_link = st.text_input("Вставьте ссылку друга (или его ID)", placeholder="https://...?peer=123456", label_visibility="collapsed")
-    with col2:
+    if not is_admin:
+        st.subheader("Подключиться к другу")
+        new_link = st.text_input("Вставьте ссылку от друга", placeholder="https://...?peer=alex")
         if st.button("Подключиться", use_container_width=True, type="primary"):
             process_invite(new_link, uid, messenger, peers, history, server)
+    else:
+        st.subheader("Пригласить друга (Вы Админ)")
+        with st.expander("Инструкция", expanded=True):
+            st.markdown(f"""
+            1. Скопируйте эту ссылку: `https://[ваш-сайт].streamlit.app/?peer={uid}`
+            2. Отправьте её другу.
+            3. Когда друг перейдет по ней, у вас здесь появится чат.
+            """)
+
+        st.write("---")
+        st.subheader("Или подключиться к другому")
+        col1, col2 = st.columns([3, 1])
+        with col1:
+            new_link = st.text_input("Вставьте имя друга", placeholder="alex", label_visibility="collapsed")
+        with col2:
+            if st.button("Войти в чат", use_container_width=True):
+                process_invite(new_link, uid, messenger, peers, history, server)
+
 else:
     st.title(f"💬 {active}")
     st.caption("Сквозное шифрование включено · Сервер ключей не имеет")
@@ -221,17 +291,16 @@ else:
             else:
                 st.error(f"⚠ {text}")
 
-    # ОТПРАВКА СООБЩЕНИЯ (Добавлена защита от ошибок)
     if prompt := st.chat_input(f"Написать {active}..."):
         try:
             wire = messenger.send(active, prompt)
-            server.deliver(wire.serialize()) # Может выдать ошибку блокировки БД
+            server.deliver(wire.serialize())
             history.setdefault(active, []).append(("out", prompt, time.time()))
             save_client_state(uid, messenger, history, peers)
             st.rerun()
         except SecurityError as e:
             st.error(f"Ошибка шифрования: {e}")
         except Exception as e:
-            st.error(f"Ошибка сервера. Скорее всего, база данных заблокирована (попробуйте еще раз): {e}")
+            st.error(f"Ошибка сервера: {e}")
 
 st_autorefresh(interval=2000, key="poll")
