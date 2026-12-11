@@ -1,0 +1,4 @@
+streamlit>=1.36
+streamlit-autorefresh>=1.0.1
+cryptography>=42.0
+pytest>=8.0
