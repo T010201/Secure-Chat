@@ -29,7 +29,7 @@ def save_client_state(uid, messenger, history, peers):
             "peers": peers,
         }, f)
 
-# ← NEW: единая проверка «6-значный цифровой ID»
+# Единая проверка «6-значный цифровой ID»
 def _valid_uid(value) -> bool:
     return bool(value) and isinstance(value, str) and value.isdigit() and len(value) == 6
 
@@ -42,7 +42,7 @@ def process_invite(raw_input, uid, messenger, peers, history, server):
     else:
         target_id = raw_input.strip()
 
-    # ← NEW: валидация ID до обращения к серверу
+    # Валидация ID до обращения к серверу
     if not _valid_uid(target_id):
         st.error("Некорректный ID приглашения. Нужен 6-значный цифровой код (например: 123456).")
         return
@@ -80,7 +80,7 @@ div.stButton > button { text-align: left; justify-content: flex-start; }
 
 # ---------- identity (URL-persisted) ----------
 uid = st.query_params.get("uid")
-# ← NEW: защита от мусорного uid в URL (?uid=abc, ?uid=../../etc/passwd)
+# Защита от мусорного uid в URL (?uid=abc, ?uid=../../etc/passwd)
 if not _valid_uid(uid):
     uid = str(random.randint(100000, 999999))
     st.query_params["uid"] = uid
@@ -153,14 +153,22 @@ with st.sidebar:
             st.query_params.clear()
             st.rerun()
 
-    with st.expander("🪪 Мой профиль и ссылка"):
+    # ⚠️ ОБНОВЛЕННЫЙ БЛОК ПРОФИЛЯ (С ПРЕДУПРЕЖДЕНИЕМ)
+    with st.expander("🪪 Мой профиль и ссылка", expanded=True):
         st.caption(f"Ваш цифровой ID: **{uid}**")
-        st.text_input("Параметр для ссылки", value=f"?peer={uid}", disabled=True, key="share_url")
-        st.info("Скопируйте адрес вашего сайта (Ngrok) и добавьте его в начало. Например: `https://xxxx.ngrok-free.app/?peer=" + uid + "`")
         st.caption(f"🔑 Отпечаток: `{messenger.my_fingerprint()[:16]}…`")
-        # ← NEW: честное предупреждение о слабости демо-аутентификации
-        st.warning("⚠️ Демо-версия: ID не защищён паролем. Кто знает ваш ID — "
-                   "может зайти под ним. Не используйте для конфиденциальных данных.")
+
+        st.error("⚠️ **ВНИМАНИЕ!** Не копируйте ссылку из адресной строки браузера! "
+                 "В ней содержится ваш `?uid=...`. Если вы отправите её другу, он зайдет под ВАШИМ аккаунтом.")
+
+        st.success("✅ **Как правильно пригласить друга:**\n"
+                   "Скопируйте адрес этого сайта (без знаков вопроса) и добавьте в конец код ниже.\n\n"
+                   f"Например: `https://ваш-сайт.streamlit.app/?peer={uid}`")
+
+        st.text_input("Параметр для ссылки (нажмите, чтобы скопировать):",
+                      value=f"?peer={uid}",
+                      disabled=True,
+                      key="share_url")
 
     st.subheader("💬 Ваши чаты")
 
@@ -231,7 +239,7 @@ else:
 
     if prompt := st.chat_input(f"Написать {active}..."):
         try:
-            # ← NEW: защита релея от переполнения (мягкий лимит на общую очередь)
+            # Защита релея от переполнения
             if server.stats().get("pending", 0) > 10000:
                 st.error("Сервер перегружен очередью сообщений. Попробуйте позже.")
             else:
