@@ -1,5 +1,5 @@
-"""app.py — E2EE-мессенджер с регистрацией и проверкой имен."""
-import json, os, time, re
+"""app.py — E2EE-мессенджер с паролями и авторизацией."""
+import json, os, time, re, hashlib
 import streamlit as st
 from streamlit_autorefresh import st_autorefresh
 
@@ -7,22 +7,41 @@ from client.messenger import Messenger, SecurityError, WireMessage
 from server.relay import RelayServer
 
 # 👇👇👇 ВАШЕ ИМЯ ДЛЯ ПРАВ АДМИНА 👇👇👇
-# Обязательно поменяйте на ваше имя (например, "boss" или "admin_ivan")
 ADMIN_USERNAME = "admin"
 # 👆👆👆 -------------------------- 👆👆👆
 
-# ---------- Настройка хранилища ----------
+# ---------- persisted client state ----------
 STATE_DIR = os.path.join(os.path.dirname(__file__), "client_state")
 os.makedirs(STATE_DIR, exist_ok=True)
+AUTH_FILE = os.path.join(STATE_DIR, "users_auth.json") # Файл с паролями
+server = RelayServer()
+
 def _path(uid): return os.path.join(STATE_DIR, f"{uid}.json")
 
+# --- Функции для работы с паролями ---
+def load_auth():
+    if not os.path.exists(AUTH_FILE): return {}
+    try:
+        with open(AUTH_FILE) as f: return json.load(f)
+    except: return {}
+
+def save_auth(db):
+    with open(AUTH_FILE, "w") as f: json.dump(db, f)
+
+def hash_pwd(pwd):
+    return hashlib.sha256(pwd.encode()).hexdigest()
+
+def _valid_username(value) -> bool:
+    if not value or not isinstance(value, str): return False
+    return bool(re.match(r"^[a-zA-Z0-9_]{3,20}$", value))
+
+# --- Работа с историей сообщений ---
 def load_client_state(uid):
     p = _path(uid)
     if not os.path.exists(p): return None
     try:
         with open(p) as f: return json.load(f)
-    except Exception:
-        return None
+    except Exception: return None
 
 def save_client_state(uid, messenger, history, peers):
     try:
@@ -32,17 +51,9 @@ def save_client_state(uid, messenger, history, peers):
                 "history": {p: [list(x) for x in h] for p, h in history.items()},
                 "peers": peers,
             }, f)
-    except Exception:
-        pass
+    except Exception: pass
 
-def _valid_username(value) -> bool:
-    if not value or not isinstance(value, str): return False
-    return bool(re.match(r"^[a-zA-Z0-9_]{3,20}$", value))
-
-# Инициализируем сервер ДО экрана входа, чтобы проверять имена
-server = RelayServer()
-
-# ---------- UI ----------
+# ---------- UI Настройки ----------
 st.set_page_config(page_title="SecureChat E2EE", page_icon="🔒", layout="wide")
 st.markdown("""
 <style>
@@ -53,56 +64,62 @@ div.stButton > button { text-align: left; justify-content: flex-start; }
 </style>
 """, unsafe_allow_html=True)
 
-# ---------- ЭКРАН ВХОДА / РЕГИСТРАЦИИ ----------
-uid = st.query_params.get("uid")
+# ---------- ЭКРАН АВТОРИЗАЦИИ ----------
+if "authenticated_user" not in st.session_state:
+    st.title("🔒 Вход в SecureChat")
 
-if not _valid_username(uid):
-    st.title("🔒 Добро пожаловать в SecureChat")
+    auth_db = load_auth()
+    tab_login, tab_reg = st.tabs(["🔑 Вход", "🆕 Регистрация"])
 
-    tab_reg, tab_login = st.tabs(["🆕 Регистрация", "🔑 Вход"])
-
-    with tab_reg:
-        st.markdown("Придумайте уникальное имя (латиница, цифры, от 3 до 20 символов).")
-        new_name = st.text_input("Ваше новое имя:", placeholder="например, alex")
-
-        if st.button("Зарегистрироваться", type="primary", use_container_width=True):
-            new_name = new_name.strip()
-            if not _valid_username(new_name):
-                st.error("Имя должно быть от 3 до 20 символов (только английские буквы, цифры и _)")
-            else:
-                # ПРОВЕРКА: ЗАНЯТО ЛИ ИМЯ
-                is_taken = os.path.exists(_path(new_name)) or (server.fetch_bundle(new_name) is not None)
-
-                if is_taken:
-                    st.error(f"❌ Имя **'{new_name}'** уже занято другим пользователем! Придумайте другое.")
-                else:
-                    st.query_params["uid"] = new_name
-                    st.rerun()
-
+    # ВХОД
     with tab_login:
-        st.markdown("Введите имя, под которым вы уже регистрировались.")
-        old_name = st.text_input("Ваше имя:", placeholder="например, alex")
+        login_name = st.text_input("Имя пользователя:", key="log_name")
+        login_pwd = st.text_input("Пароль:", type="password", key="log_pwd")
 
         if st.button("Войти", type="primary", use_container_width=True):
-            old_name = old_name.strip()
-            if not _valid_username(old_name):
-                st.error("Некорректное имя.")
+            login_name = login_name.strip()
+            if login_name in auth_db and auth_db[login_name] == hash_pwd(login_pwd):
+                st.session_state["authenticated_user"] = login_name
+                # Если в URL была ссылка-приглашение, сохраняем её
+                if "peer" in st.query_params:
+                    st.session_state["pending_peer"] = st.query_params["peer"]
+                st.rerun()
             else:
-                # ПРОВЕРКА: СУЩЕСТВУЕТ ЛИ ТАКОЕ ИМЯ
-                is_registered = os.path.exists(_path(old_name)) or (server.fetch_bundle(old_name) is not None)
+                st.error("❌ Неверное имя или пароль.")
 
-                if not is_registered:
-                    st.error(f"❌ Имя **'{old_name}'** не найдено. Сначала зарегистрируйтесь.")
-                else:
-                    st.query_params["uid"] = old_name
-                    st.rerun()
+    # РЕГИСТРАЦИЯ
+    with tab_reg:
+        reg_name = st.text_input("Придумайте имя:", key="reg_name", placeholder="латиница, 3-20 символов")
+        reg_pwd = st.text_input("Придумайте пароль:", type="password", key="reg_pwd")
+        reg_pwd2 = st.text_input("Повторите пароль:", type="password", key="reg_pwd2")
 
-    # Если пользователь не вошел, останавливаем выполнение
+        if st.button("Зарегистрироваться", type="primary", use_container_width=True):
+            reg_name = reg_name.strip()
+            if not _valid_username(reg_name):
+                st.error("Имя должно быть от 3 до 20 символов (только английские буквы, цифры и _).")
+            elif len(reg_pwd) < 4:
+                st.error("Пароль должен быть не менее 4 символов.")
+            elif reg_pwd != reg_pwd2:
+                st.error("Пароли не совпадают.")
+            elif reg_name in auth_db or os.path.exists(_path(reg_name)) or (server.fetch_bundle(reg_name) is not None):
+                st.error(f"❌ Имя **'{reg_name}'** уже занято!")
+            else:
+                auth_db[reg_name] = hash_pwd(reg_pwd)
+                save_auth(auth_db)
+                st.session_state["authenticated_user"] = reg_name
+                if "peer" in st.query_params:
+                    st.session_state["pending_peer"] = st.query_params["peer"]
+                st.success("Аккаунт создан! Входим...")
+                st.rerun()
+
+    # Если пользователь не авторизован, дальше код не выполняется
     st.stop()
 
-# ---------- ОСНОВНОЙ КОД (ПОСЛЕ ВХОДА) ----------
+# ---------- ОСНОВНОЙ КОД (ПОЛЬЗОВАТЕЛЬ АВТОРИЗОВАН) ----------
+uid = st.session_state["authenticated_user"]
 is_admin = (uid == ADMIN_USERNAME)
 
+# Обработка входящего приглашения
 def process_invite(raw_input, uid, messenger, peers, history, server):
     if not raw_input: return
     if "peer=" in raw_input:
@@ -110,17 +127,13 @@ def process_invite(raw_input, uid, messenger, peers, history, server):
     else:
         target_id = raw_input.strip()
 
-    if not _valid_username(target_id):
-        st.error("Некорректное имя приглашения.")
-        return
-
     if target_id == uid:
         st.warning("Это ваша собственная ссылка!")
         return
 
     bundle = server.fetch_bundle(target_id)
     if not bundle:
-        st.error(f"Пользователь с именем '{target_id}' не найден на сервере.")
+        st.error(f"Пользователь с именем '{target_id}' не найден (возможно, сервер перезагрузился).")
         return
 
     try:
@@ -159,12 +172,12 @@ try:
 except Exception:
     pass
 
-if "peer" in st.query_params:
-    invited_id = st.query_params["peer"]
-    del st.query_params["peer"]
+# Автоматический переход по ссылке, если человек перешел по ней ДО входа
+if "pending_peer" in st.session_state:
+    invited_id = st.session_state.pop("pending_peer")
     process_invite(invited_id, uid, messenger, peers, history, server)
 
-# ---------- ПОЛУЧЕНИЕ СООБЩЕНИЙ ----------
+# ---------- Получение сообщений ----------
 try:
     incoming = server.fetch(uid)
     if incoming:
@@ -196,8 +209,7 @@ with st.sidebar:
             col1, col2 = st.columns(2)
             col1.metric("Всего", stats.get("total", 0))
             col2.metric("Онлайн", stats.get("online", 0))
-        except:
-            pass
+        except: pass
 
         with st.expander("🖥️ Сервер (Сброс) - Админ"):
             if st.button("🗑️ Очистить базу данных", type="primary", use_container_width=True):
@@ -205,7 +217,6 @@ with st.sidebar:
                     server.clear_db()
                     for f in os.listdir(STATE_DIR):
                         os.remove(os.path.join(STATE_DIR, f))
-                    st.query_params.clear()
                     st.session_state.clear()
                     st.rerun()
                 except Exception as e:
@@ -218,8 +229,7 @@ with st.sidebar:
         else:
             st.info("Вы можете отправлять сообщения. Чтобы пригласить кого-то, попросите у него ссылку вида `?peer=...`")
 
-        if st.button("🚪 Выйти / Сменить имя"):
-            st.query_params.clear()
+        if st.button("🚪 Выйти из аккаунта"):
             st.session_state.clear()
             st.rerun()
 
@@ -263,7 +273,6 @@ if not active:
             2. Отправьте её другу.
             3. Когда друг перейдет по ней, у вас здесь появится чат.
             """)
-
         st.write("---")
         st.subheader("Или подключиться к другому")
         col1, col2 = st.columns([3, 1])
