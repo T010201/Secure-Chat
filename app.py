@@ -1,6 +1,5 @@
 """app.py — E2EE-мессенджер с приглашениями по ссылке."""
 import json, os, time, random
-
 import streamlit as st
 from streamlit_autorefresh import st_autorefresh
 
@@ -22,29 +21,28 @@ def load_client_state(uid):
         return None
 
 def save_client_state(uid, messenger, history, peers):
-    with open(_path(uid), "w") as f:
-        json.dump({
-            "messenger": messenger.to_dict(),
-            "history": {p: [list(x) for x in h] for p, h in history.items()},
-            "peers": peers,
-        }, f)
+    try:
+        with open(_path(uid), "w") as f:
+            json.dump({
+                "messenger": messenger.to_dict(),
+                "history": {p: [list(x) for x in h] for p, h in history.items()},
+                "peers": peers,
+            }, f)
+    except Exception as e:
+        st.error(f"Ошибка сохранения локального состояния: {e}")
 
-# Единая проверка «6-значный цифровой ID»
 def _valid_uid(value) -> bool:
     return bool(value) and isinstance(value, str) and value.isdigit() and len(value) == 6
 
 def process_invite(raw_input, uid, messenger, peers, history, server):
     if not raw_input: return
-
-    # Умный парсинг: если вставили целую ссылку (http://...?peer=123456), вытаскиваем только ID
     if "peer=" in raw_input:
         target_id = raw_input.split("peer=")[-1].split("&")[0].strip()
     else:
         target_id = raw_input.strip()
 
-    # Валидация ID до обращения к серверу
     if not _valid_uid(target_id):
-        st.error("Некорректный ID приглашения. Нужен 6-значный цифровой код (например: 123456).")
+        st.error("Некорректный ID приглашения. Нужен 6-значный цифровой код.")
         return
 
     if target_id == uid:
@@ -53,7 +51,7 @@ def process_invite(raw_input, uid, messenger, peers, history, server):
 
     bundle = server.fetch_bundle(target_id)
     if not bundle:
-        st.error("Пользователь с таким ID не найден на сервере.")
+        st.error("Пользователь с таким ID не найден на сервере (возможно, сервер перезагрузился).")
         return
 
     try:
@@ -80,7 +78,6 @@ div.stButton > button { text-align: left; justify-content: flex-start; }
 
 # ---------- identity (URL-persisted) ----------
 uid = st.query_params.get("uid")
-# Защита от мусорного uid в URL (?uid=abc, ?uid=../../etc/passwd)
 if not _valid_uid(uid):
     uid = str(random.randint(100000, 999999))
     st.query_params["uid"] = uid
@@ -105,9 +102,14 @@ messenger: Messenger = st.session_state.messenger
 history: dict = st.session_state.history
 peers: list = st.session_state.peers
 
-# Отправляем пульс (я онлайн) и публикуем ключи на сервер
-server.heartbeat(uid)
-server.publish_bundle(uid, messenger.publish_bundle())
+# Отправляем пульс и ключи (ОПТИМИЗИРОВАНО: только раз в сессию)
+try:
+    server.heartbeat(uid)
+    if "bundle_published" not in st.session_state:
+        server.publish_bundle(uid, messenger.publish_bundle())
+        st.session_state.bundle_published = True
+except Exception as e:
+    st.warning(f"Ошибка связи с сервером (возможно, база перегружена): {e}")
 
 # Обработка перехода по прямой ссылке (?peer=123456)
 if "peer" in st.query_params:
@@ -116,59 +118,56 @@ if "peer" in st.query_params:
     process_invite(invited_id, uid, messenger, peers, history, server)
 
 # ---------- poll incoming ----------
-incoming = server.fetch(uid)
-if incoming:
-    for raw in incoming:
-        try:
-            msg = WireMessage.deserialize(raw)
-            if msg.sender not in peers:
-                peers.append(msg.sender)
-                history.setdefault(msg.sender, [])
+try:
+    incoming = server.fetch(uid)
+    if incoming:
+        for raw in incoming:
             try:
-                text = messenger.receive(msg)
-                history[msg.sender].append(("in", text, time.time()))
-            except SecurityError as e:
-                history[msg.sender].append(("err", str(e), time.time()))
-        except Exception as e:
-            st.warning(f"Ошибка пакета: {e}")
-    save_client_state(uid, messenger, history, peers)
-    st.rerun()
+                msg = WireMessage.deserialize(raw)
+                if msg.sender not in peers:
+                    peers.append(msg.sender)
+                    history.setdefault(msg.sender, [])
+                try:
+                    text = messenger.receive(msg)
+                    history[msg.sender].append(("in", text, time.time()))
+                except SecurityError as e:
+                    history[msg.sender].append(("err", str(e), time.time()))
+            except Exception as e:
+                st.warning(f"Ошибка формата пакета: {e}")
+        save_client_state(uid, messenger, history, peers)
+        st.rerun()
+except Exception as e:
+    pass # Игнорируем ошибки пулинга, чтобы приложение не падало
 
 # ---------- sidebar ----------
 with st.sidebar:
     st.title("🔒 SecureChat")
 
-    stats = server.stats()
-    col1, col2 = st.columns(2)
-    col1.metric("Всего", stats["total"])
-    col2.metric("Онлайн", stats["online"])
+    try:
+        stats = server.stats()
+        col1, col2 = st.columns(2)
+        col1.metric("Всего", stats.get("total", 0))
+        col2.metric("Онлайн", stats.get("online", 0))
+    except:
+        st.caption("Статистика сервера недоступна")
 
     with st.expander("🖥️ Сервер (Сброс)"):
-        st.write(f"В очереди: **{stats['pending']}**")
-        st.caption("Сервер видит только шифротекст.")
         if st.button("🗑️ Очистить базу данных", type="primary", use_container_width=True):
-            server.clear_db()
-            for f in os.listdir(STATE_DIR):
-                os.remove(os.path.join(STATE_DIR, f))
-            st.query_params.clear()
-            st.rerun()
+            try:
+                server.clear_db()
+                for f in os.listdir(STATE_DIR):
+                    os.remove(os.path.join(STATE_DIR, f))
+                st.query_params.clear()
+                st.rerun()
+            except Exception as e:
+                st.error(f"Не удалось очистить: {e}")
 
-    # ⚠️ ОБНОВЛЕННЫЙ БЛОК ПРОФИЛЯ (С ПРЕДУПРЕЖДЕНИЕМ)
     with st.expander("🪪 Мой профиль и ссылка", expanded=True):
         st.caption(f"Ваш цифровой ID: **{uid}**")
         st.caption(f"🔑 Отпечаток: `{messenger.my_fingerprint()[:16]}…`")
-
-        st.error("⚠️ **ВНИМАНИЕ!** Не копируйте ссылку из адресной строки браузера! "
-                 "В ней содержится ваш `?uid=...`. Если вы отправите её другу, он зайдет под ВАШИМ аккаунтом.")
-
-        st.success("✅ **Как правильно пригласить друга:**\n"
-                   "Скопируйте адрес этого сайта (без знаков вопроса) и добавьте в конец код ниже.\n\n"
-                   f"Например: `https://ваш-сайт.streamlit.app/?peer={uid}`")
-
-        st.text_input("Параметр для ссылки (нажмите, чтобы скопировать):",
-                      value=f"?peer={uid}",
-                      disabled=True,
-                      key="share_url")
+        st.error("⚠️ **ВНИМАНИЕ!** Не копируйте ссылку из адресной строки браузера (с `?uid=...`). Друг зайдет под вашим аккаунтом.")
+        st.success(f"✅ **Ваша ссылка для друга:**\n`https://[ваш-сайт].streamlit.app/?peer={uid}`")
+        st.text_input("Параметр для ссылки:", value=f"?peer={uid}", disabled=True, key="share_url")
 
     st.subheader("💬 Ваши чаты")
 
@@ -192,33 +191,18 @@ if not active and peers:
     st.session_state.active_peer = peers[0]
     active = peers[0]
 
-# ЭКРАН ПРИВЕТСТВИЯ (если нет ни одного чата)
 if not active:
     st.title("👋 Добро пожаловать в SecureChat")
     st.markdown("Этот мессенджер использует **сквозное шифрование**. Сервер не видит ваши сообщения.")
-
     st.divider()
     st.subheader("Начать новый чат")
 
     col1, col2 = st.columns([3, 1])
     with col1:
-        new_link = st.text_input("Вставьте ссылку друга (или его ID)",
-                                 placeholder="https://...?peer=123456",
-                                 label_visibility="collapsed")
+        new_link = st.text_input("Вставьте ссылку друга (или его ID)", placeholder="https://...?peer=123456", label_visibility="collapsed")
     with col2:
         if st.button("Подключиться", use_container_width=True, type="primary"):
             process_invite(new_link, uid, messenger, peers, history, server)
-
-    st.divider()
-    with st.expander("Как это работает?"):
-        st.markdown("""
-        1. Скопируйте **свою ссылку** (в левом меню, в блоке «Мой профиль»).
-        2. Отправьте её другу по любому другому каналу связи (Telegram, WhatsApp).
-        3. Друг откроет её у себя, и вы сможете общаться.
-        4. Или наоборот — попросите ссылку у друга и вставьте её в поле выше.
-        """)
-
-# ЭКРАН ЧАТА
 else:
     st.title(f"💬 {active}")
     st.caption("Сквозное шифрование включено · Сервер ключей не имеет")
@@ -237,19 +221,17 @@ else:
             else:
                 st.error(f"⚠ {text}")
 
+    # ОТПРАВКА СООБЩЕНИЯ (Добавлена защита от ошибок)
     if prompt := st.chat_input(f"Написать {active}..."):
         try:
-            # Защита релея от переполнения
-            if server.stats().get("pending", 0) > 10000:
-                st.error("Сервер перегружен очередью сообщений. Попробуйте позже.")
-            else:
-                wire = messenger.send(active, prompt)
-                server.deliver(wire.serialize())
-                history.setdefault(active, []).append(("out", prompt, time.time()))
-                save_client_state(uid, messenger, history, peers)
-                st.rerun()
+            wire = messenger.send(active, prompt)
+            server.deliver(wire.serialize()) # Может выдать ошибку блокировки БД
+            history.setdefault(active, []).append(("out", prompt, time.time()))
+            save_client_state(uid, messenger, history, peers)
+            st.rerun()
         except SecurityError as e:
-            st.error(str(e))
+            st.error(f"Ошибка шифрования: {e}")
+        except Exception as e:
+            st.error(f"Ошибка сервера. Скорее всего, база данных заблокирована (попробуйте еще раз): {e}")
 
-# Автообновление (пульс) каждые 2 сек
 st_autorefresh(interval=2000, key="poll")
