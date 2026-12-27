@@ -12,9 +12,9 @@ from server.relay import RelayServer
 # ============================================================
 #  НАСТРОЙКИ АДМИНА
 # ============================================================
-ADMIN_USERNAME = "DarKing"
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "281218")
-ADMIN_DISPLAY_NAME = "DarKing"
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin12345")
+ADMIN_DISPLAY_NAME = "Администратор"
 
 BASE_URL = os.environ.get(
     "BASE_URL", "https://secure-chat-keczmicahwbzwxor46tlle.streamlit.app"

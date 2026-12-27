@@ -1,18 +1,12 @@
-"""server/relay.py — недоверенный релей на SQLite (общий для всех сессий)."""
+"""server/relay.py — недоверенный релей на SQLite (файл рядом с проектом)."""
 import sqlite3, json, time, os, threading, base64
 
-DB_PATH = "/tmp/relay.db"
+DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "relay.db")
 _lock = threading.Lock()
-
-# Ключи, которые в bundle должны быть bytes (для X25519)
-_BYTES_FIELDS = {
-    "ik_pub", "spk_pub", "spk_sig", "opk_pub", "opk_sig",
-    "identity_key", "signed_prekey", "one_time_prekey",
-}
 
 
 def _to_json_safe(obj):
-    """bytes → base64-строка, рекурсивно."""
+    """bytes → base64-обёртка, рекурсивно."""
     if isinstance(obj, bytes):
         return {"__b64__": base64.b64encode(obj).decode("ascii")}
     if isinstance(obj, dict):
