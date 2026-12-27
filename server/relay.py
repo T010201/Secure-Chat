@@ -15,7 +15,7 @@ class RelayServer:
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
-        def _init_db(self):
+    def _init_db(self):
         try:
             with _lock, self._conn() as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS bundles (
@@ -38,7 +38,6 @@ class RelayServer:
             print(f"DB init error: {e}")
             raise
 
-    # ---------- bundles ----------
     def publish_bundle(self, username: str, bundle: dict):
         with _lock, self._conn() as conn:
             conn.execute(
@@ -54,9 +53,7 @@ class RelayServer:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
-    # ---------- сообщения ----------
     def deliver(self, raw: str):
-        """raw — сериализованный WireMessage (JSON-строка)."""
         try:
             data = json.loads(raw)
             recipient = data.get("to") or data.get("recipient")
@@ -85,7 +82,6 @@ class RelayServer:
                 conn.commit()
         return [r[1] for r in rows]
 
-    # ---------- heartbeat / stats ----------
     def heartbeat(self, username: str):
         with _lock, self._conn() as conn:
             conn.execute(
