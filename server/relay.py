@@ -1,7 +1,7 @@
 """server/relay.py — недоверенный релей на SQLite (общий для всех сессий)."""
 import sqlite3, json, time, os, threading
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "relay.db")
+DB_PATH = "/tmp/relay.db"
 _lock = threading.Lock()
 
 
@@ -15,24 +15,28 @@ class RelayServer:
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
-    def _init_db(self):
-        with _lock, self._conn() as conn:
-            conn.execute("""CREATE TABLE IF NOT EXISTS bundles (
-                username TEXT PRIMARY KEY,
-                bundle   TEXT NOT NULL,
-                ts       REAL NOT NULL
-            )""")
-            conn.execute("""CREATE TABLE IF NOT EXISTS messages (
-                id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                recipient TEXT NOT NULL,
-                payload   TEXT NOT NULL,
-                ts        REAL NOT NULL
-            )""")
-            conn.execute("""CREATE TABLE IF NOT EXISTS heartbeats (
-                username TEXT PRIMARY KEY,
-                ts       REAL NOT NULL
-            )""")
-            conn.commit()
+        def _init_db(self):
+        try:
+            with _lock, self._conn() as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS bundles (
+                    username TEXT PRIMARY KEY,
+                    bundle   TEXT NOT NULL,
+                    ts       REAL NOT NULL
+                )""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS messages (
+                    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                    recipient TEXT NOT NULL,
+                    payload   TEXT NOT NULL,
+                    ts        REAL NOT NULL
+                )""")
+                conn.execute("""CREATE TABLE IF NOT EXISTS heartbeats (
+                    username TEXT PRIMARY KEY,
+                    ts       REAL NOT NULL
+                )""")
+                conn.commit()
+        except Exception as e:
+            print(f"DB init error: {e}")
+            raise
 
     # ---------- bundles ----------
     def publish_bundle(self, username: str, bundle: dict):
