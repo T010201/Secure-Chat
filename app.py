@@ -12,12 +12,12 @@ from server.relay import RelayServer
 # ============================================================
 #  НАСТРОЙКИ АДМИНА  (поменяй под себя)
 # ============================================================
-ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = "admin12345"          # ← смени! лучше через .env
+ADMIN_USERNAME = "DarKing"
+ADMIN_PASSWORD = "mlt281218"          # ← смени! лучше через .env
 ADMIN_DISPLAY_NAME = "Администратор"
 
 # Базовый URL приложения (Streamlit Cloud). Нужен для ссылок-приглашений.
-BASE_URL = os.environ.get("BASE_URL", "https://твой-проект.streamlit.app")
+BASE_URL = os.environ.get("BASE_URL", "https://secure-chat-keczmicahwbzwxor46tlle.streamlit.app")
 # ============================================================
 
 STATE_DIR = os.path.join(os.path.dirname(__file__), "client_state")
@@ -380,7 +380,7 @@ with st.sidebar:
                     st.error(f"Не удалось очистить: {e}")
 
     # --- Ссылка-приглашение: у всех ---
-    with st.expander("🔗 Моя ссылка-приглашение", expanded=False):
+    with st.expander("https://secure-chat-keczmicahwbzwxor46tlle.streamlit.app", expanded=False):
         st.code(f"{BASE_URL}/?peer={uid}", language=None)
         st.caption("Отправьте другу. Пока вы онлайн — он сразу попадёт в чат.")
 
