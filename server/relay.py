@@ -1,81 +1,107 @@
-"""server/relay.py — слепой ретранслятор. Ключей не имеет."""
-import sqlite3, time
-from contextlib import contextmanager
+"""server/relay.py — недоверенный релей на SQLite (общий для всех сессий)."""
+import sqlite3, json, time, os, threading
+
+DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "relay.db")
+_lock = threading.Lock()
 
 
 class RelayServer:
-    def __init__(self, db_path: str = "relay.db"):
+    def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
-        self._init()
+        self._init_db()
 
-    @contextmanager
     def _conn(self):
         conn = sqlite3.connect(self.db_path, timeout=10)
-        try:
-            yield conn
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    def _init_db(self):
+        with _lock, self._conn() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS bundles (
+                username TEXT PRIMARY KEY,
+                bundle   TEXT NOT NULL,
+                ts       REAL NOT NULL
+            )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS messages (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                recipient TEXT NOT NULL,
+                payload   TEXT NOT NULL,
+                ts        REAL NOT NULL
+            )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS heartbeats (
+                username TEXT PRIMARY KEY,
+                ts       REAL NOT NULL
+            )""")
             conn.commit()
-        finally:
-            conn.close()
 
-    def _init(self):
-        with self._conn() as c:
-            c.executescript("""
-                CREATE TABLE IF NOT EXISTS bundles (
-                    user_id TEXT PRIMARY KEY,
-                    payload BLOB NOT NULL,
-                    updated_at REAL NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    recipient TEXT NOT NULL,
-                    sender TEXT NOT NULL,
-                    payload BLOB NOT NULL,
-                    created_at REAL NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_msg_recip ON messages(recipient, id);
-            """)
+    # ---------- bundles ----------
+    def publish_bundle(self, username: str, bundle: dict):
+        with _lock, self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO bundles(username, bundle, ts) VALUES (?,?,?)",
+                (username, json.dumps(bundle), time.time()),
+            )
+            conn.commit()
 
-    def publish_bundle(self, user_id, bundle: bytes):
-        with self._conn() as c:
-            c.execute("INSERT OR REPLACE INTO bundles(user_id,payload,updated_at) VALUES (?,?,?)",
-                      (user_id, bundle, time.time()))
+    def fetch_bundle(self, username: str):
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT bundle FROM bundles WHERE username=?", (username,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
 
-    def heartbeat(self, user_id):
-        """Обновляет время последней активности пользователя."""
-        with self._conn() as c:
-            c.execute("UPDATE bundles SET updated_at = ? WHERE user_id = ?", (time.time(), user_id))
+    # ---------- сообщения ----------
+    def deliver(self, raw: str):
+        """raw — сериализованный WireMessage (JSON-строка)."""
+        try:
+            data = json.loads(raw)
+            recipient = data.get("to") or data.get("recipient")
+        except Exception:
+            recipient = None
+        if not recipient:
+            raise ValueError("WireMessage без получателя")
+        with _lock, self._conn() as conn:
+            conn.execute(
+                "INSERT INTO messages(recipient, payload, ts) VALUES (?,?,?)",
+                (recipient, raw, time.time()),
+            )
+            conn.commit()
 
-    def fetch_bundle(self, user_id):
-        with self._conn() as c:
-            row = c.execute("SELECT payload FROM bundles WHERE user_id=?", (user_id,)).fetchone()
-            return row[0] if row else None
-
-    def deliver(self, wire_bytes: bytes):
-        from client.messenger import WireMessage
-        msg = WireMessage.deserialize(wire_bytes)
-        with self._conn() as c:
-            c.execute("INSERT INTO messages(recipient,sender,payload,created_at) VALUES (?,?,?,?)",
-                      (msg.recipient, msg.sender, wire_bytes, time.time()))
-
-    def fetch(self, user_id):
-        """Забрать все сообщения и удалить их из очереди."""
-        with self._conn() as c:
-            rows = c.execute("SELECT id,payload FROM messages WHERE recipient=? ORDER BY id",
-                             (user_id,)).fetchall()
+    def fetch(self, username: str):
+        with _lock, self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, payload FROM messages WHERE recipient=? ORDER BY id",
+                (username,),
+            ).fetchall()
             if rows:
-                c.executemany("DELETE FROM messages WHERE id=?", [(r[0],) for r in rows])
-            return [r[1] for r in rows]
+                ids = [r[0] for r in rows]
+                conn.execute(
+                    f"DELETE FROM messages WHERE id IN ({','.join('?' * len(ids))})", ids
+                )
+                conn.commit()
+        return [r[1] for r in rows]
+
+    # ---------- heartbeat / stats ----------
+    def heartbeat(self, username: str):
+        with _lock, self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO heartbeats(username, ts) VALUES (?,?)",
+                (username, time.time()),
+            )
+            conn.commit()
 
     def stats(self):
-        """Статистика: всего, онлайн (активность < 10 сек), в очереди."""
         now = time.time()
-        with self._conn() as c:
-            total = c.execute("SELECT COUNT(*) FROM bundles").fetchone()[0]
-            online = c.execute("SELECT COUNT(*) FROM bundles WHERE updated_at > ?", (now - 10,)).fetchone()[0]
-            pending = c.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-        return {"total": total, "online": online, "pending": pending}
+        with self._conn() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM bundles").fetchone()[0]
+            online = conn.execute(
+                "SELECT COUNT(*) FROM heartbeats WHERE ts > ?", (now - 30,)
+            ).fetchone()[0]
+        return {"total": total, "online": online}
 
     def clear_db(self):
-        """Полностью очищает базу данных (для тестов)."""
-        with self._conn() as c:
-            c.executescript("DELETE FROM bundles; DELETE FROM messages;")
+        with _lock, self._conn() as conn:
+            conn.execute("DELETE FROM bundles")
+            conn.execute("DELETE FROM messages")
+            conn.execute("DELETE FROM heartbeats")
+            conn.commit()

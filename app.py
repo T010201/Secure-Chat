@@ -1,4 +1,4 @@
-"""app.py — E2EE-мессенджер: аккаунты как в Инсте, админ без регистрации."""
+"""app.py — E2EE-мессенджер: аккаунты как в Инсте, админ без регистрации, общий релей на SQLite."""
 import json, os, time, re, hashlib, secrets
 import streamlit as st
 from streamlit_autorefresh import st_autorefresh
@@ -10,19 +10,21 @@ from client.messenger import Messenger, SecurityError, WireMessage
 from server.relay import RelayServer
 
 # ============================================================
-#  НАСТРОЙКИ АДМИНА  (поменяй под себя)
+#  НАСТРОЙКИ АДМИНА
 # ============================================================
-ADMIN_USERNAME = "DarKing"
-ADMIN_PASSWORD = "mlt281218"          # ← смени! лучше через .env
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin12345")
 ADMIN_DISPLAY_NAME = "Администратор"
 
-# Базовый URL приложения (Streamlit Cloud). Нужен для ссылок-приглашений.
-BASE_URL = os.environ.get("BASE_URL", "https://secure-chat-keczmicahwbzwxor46tlle.streamlit.app")
+BASE_URL = os.environ.get(
+    "BASE_URL", "https://secure-chat-keczmicahwbzwxor46tlle.streamlit.app"
+)
 # ============================================================
 
 STATE_DIR = os.path.join(os.path.dirname(__file__), "client_state")
 os.makedirs(STATE_DIR, exist_ok=True)
-AUTH_FILE = os.path.join(STATE_DIR, "users_auth.json")   # {username: {pwd_hash, display_name, created_at, is_admin}}
+AUTH_FILE = os.path.join(STATE_DIR, "users_auth.json")
+
 server = RelayServer()
 cookies = CookieController()
 
@@ -46,28 +48,27 @@ def verify_pwd(pwd: str, hashed: str) -> bool:
     except Exception: return False
 
 def check_and_upgrade(login_name, pwd, auth_db):
-    """Проверяет пароль; поддерживает старый формат sha256 → bcrypt."""
     rec = auth_db.get(login_name)
     if rec is None:
         return False
     stored = rec.get("pwd_hash") if isinstance(rec, dict) else rec
     if not stored:
         return False
-    # старый sha256
     if len(stored) == 64 and all(c in "0123456789abcdef" for c in stored):
         if hashlib.sha256(pwd.encode()).hexdigest() == stored:
             if isinstance(rec, dict):
                 rec["pwd_hash"] = hash_pwd(pwd)
             else:
-                auth_db[login_name] = {"pwd_hash": hash_pwd(pwd), "display_name": login_name,
-                                       "created_at": time.time(), "is_admin": False}
+                auth_db[login_name] = {
+                    "pwd_hash": hash_pwd(pwd), "display_name": login_name,
+                    "created_at": time.time(), "is_admin": False,
+                }
             save_auth(auth_db)
             return True
         return False
     return verify_pwd(pwd, stored)
 
 def ensure_admin(auth_db: dict):
-    """Создаёт/обновляет запись админа — чтобы не регистрировался вручную."""
     rec = auth_db.get(ADMIN_USERNAME)
     if not rec or not isinstance(rec, dict):
         auth_db[ADMIN_USERNAME] = {
@@ -78,7 +79,6 @@ def ensure_admin(auth_db: dict):
         }
         save_auth(auth_db)
     else:
-        # синхронизируем пароль/имя с константами
         if not verify_pwd(ADMIN_PASSWORD, rec.get("pwd_hash", "")):
             rec["pwd_hash"] = hash_pwd(ADMIN_PASSWORD)
         rec["display_name"] = ADMIN_DISPLAY_NAME
@@ -94,7 +94,6 @@ def _too_many_attempts(name: str) -> bool:
 def _register_fail(name: str):
     _attempts[name].append(time.time())
 
-# ---------- Валидация ----------
 def _valid_username(value) -> bool:
     if not value or not isinstance(value, str): return False
     return bool(re.match(r"^[a-zA-Z0-9_]{3,20}$", value))
@@ -115,10 +114,11 @@ def save_client_state(uid, messenger, history, peers):
                 "history": {p: [list(x) for x in h] for p, h in history.items()},
                 "peers": peers,
             }, f)
-    except Exception: pass
+    except Exception as e:
+        st.warning(f"Не удалось сохранить состояние: {e}")
 
 # ============================================================
-#  UI: тема и стили
+#  UI
 # ============================================================
 st.set_page_config(page_title="SecureChat", page_icon="🔒", layout="wide",
                    initial_sidebar_state="expanded")
@@ -128,28 +128,17 @@ st.markdown("""
 :root { --bg:#0e1116; --panel:#161b22; --border:#2a313c; --accent:#4f8cff; --muted:#8b949e; }
 html, body, [class*="css"] { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
 .stApp { background: var(--bg); }
-
-/* --- карточки --- */
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
         padding: 16px 18px; margin-bottom: 12px; }
-
-/* --- чат-пузыри --- */
 [data-testid="stChatMessage"] { border-radius: 14px !important; padding: 10px 14px !important;
                                 margin-bottom: 8px !important; border: 1px solid var(--border); }
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
-    background: #1f3a5f !important; }
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) {
-    background: #1b1f27 !important; }
-
-/* --- кнопки чатов --- */
-div.stButton > button { text-align: left; justify-content: flex-start; width: 100%;
-                        border-radius: 10px; padding: 10px 12px; }
-div.stButton > button[kind="primary"] { background: var(--accent); border-color: var(--accent); }
-
-/* --- форма входа по центру --- */
-.auth-wrap { max-width: 420px; margin: 40px auto 0 auto; }
-.auth-title { text-align: center; font-size: 28px; font-weight: 700; margin-bottom: 6px; }
-.auth-sub   { text-align: center; color: var(--muted); margin-bottom: 22px; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background:#1f3a5f !important; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) { background:#1b1f27 !important; }
+div.stButton > button { text-align:left; justify-content:flex-start; width:100%;
+                        border-radius:10px; padding:10px 12px; }
+.auth-wrap { max-width:420px; margin:40px auto 0 auto; }
+.auth-title { text-align:center; font-size:28px; font-weight:700; margin-bottom:6px; }
+.auth-sub   { text-align:center; color:var(--muted); margin-bottom:22px; }
 .avatar { display:inline-flex; align-items:center; justify-content:center;
           width:38px; height:38px; border-radius:50%; background:var(--accent);
           color:#fff; font-weight:700; margin-right:10px; }
@@ -163,7 +152,6 @@ def _init_sessions():
     st.session_state.setdefault("_sessions", {})
 
 def _login_ok(uid: str):
-    """Создаёт cookie-сессию и ставит authenticated_user."""
     _init_sessions()
     token = secrets.token_urlsafe(32)
     st.session_state["_sessions"][token] = uid
@@ -176,7 +164,6 @@ def _login_ok(uid: str):
 _init_sessions()
 ensure_admin(load_auth())
 
-# восстановление из cookie
 if "authenticated_user" not in st.session_state:
     tok = None
     try: tok = cookies.get("sid")
@@ -184,10 +171,8 @@ if "authenticated_user" not in st.session_state:
     if tok and tok in st.session_state.get("_sessions", {}):
         st.session_state["authenticated_user"] = st.session_state["_sessions"][tok]
 
-# ---------- Экран входа ----------
 if "authenticated_user" not in st.session_state:
     auth_db = load_auth()
-
     st.markdown('<div class="auth-wrap">', unsafe_allow_html=True)
     st.markdown('<div class="auth-title">🔒 SecureChat</div>', unsafe_allow_html=True)
     st.markdown('<div class="auth-sub">Сквозное шифрование · аккаунты как в Instagram</div>',
@@ -195,7 +180,6 @@ if "authenticated_user" not in st.session_state:
 
     tab_login, tab_reg = st.tabs(["🔑 Вход", "🆕 Регистрация"])
 
-    # --- ВХОД ---
     with tab_login:
         login_name = st.text_input("Имя пользователя", key="log_name", placeholder="username")
         login_pwd  = st.text_input("Пароль", type="password", key="log_pwd")
@@ -209,18 +193,13 @@ if "authenticated_user" not in st.session_state:
             else:
                 _register_fail(login_name)
                 st.error("❌ Неверное имя или пароль.")
-
         st.caption("Админ входит под своим логином — регистрация не нужна.")
 
-    # --- РЕГИСТРАЦИЯ ---
     with tab_reg:
-        reg_name = st.text_input("Username", key="reg_name",
-                                 placeholder="латиница, 3–20 символов")
-        reg_disp = st.text_input("Отображаемое имя (может повторяться)",
-                                 key="reg_disp", placeholder="Алекс")
+        reg_name = st.text_input("Username", key="reg_name", placeholder="латиница, 3–20 символов")
+        reg_disp = st.text_input("Отображаемое имя (может повторяться)", key="reg_disp", placeholder="Алекс")
         reg_pwd  = st.text_input("Пароль", type="password", key="reg_pwd")
         reg_pwd2 = st.text_input("Повторите пароль", type="password", key="reg_pwd2")
-
         if st.button("Создать аккаунт", type="primary", use_container_width=True):
             reg_name = reg_name.strip()
             reg_disp = (reg_disp or reg_name).strip()[:40]
@@ -250,7 +229,7 @@ if "authenticated_user" not in st.session_state:
     st.stop()
 
 # ============================================================
-#  ОСНОВНОЙ КОД (авторизован)
+#  ОСНОВНОЙ КОД
 # ============================================================
 uid = st.session_state["authenticated_user"]
 auth_db = load_auth()
@@ -265,7 +244,6 @@ def display_of(username: str) -> str:
 def initials(name: str) -> str:
     return (name[:2] or "?").upper()
 
-# --- Приглашения ---
 def process_invite(raw_input, uid, messenger, peers, history, server):
     if not raw_input: return
     if "peer=" in raw_input:
@@ -292,9 +270,11 @@ def process_invite(raw_input, uid, messenger, peers, history, server):
         st.session_state.active_peer = target_id
         st.rerun()
     except SecurityError as e:
-        st.error(str(e))
+        st.error(f"Ошибка безопасности: {e}")
+    except Exception as e:
+        st.error(f"Ошибка при подключении: {type(e).__name__}: {e}")
 
-# --- Загрузка мессенджера ---
+# загрузка мессенджера
 if "messenger" not in st.session_state or st.session_state.messenger.user_id != uid:
     saved = load_client_state(uid)
     if saved:
@@ -313,17 +293,16 @@ peers: list = st.session_state.peers
 
 try:
     server.heartbeat(uid)
-    if "bundle_published" not in st.session_state:
-        server.publish_bundle(uid, messenger.publish_bundle())
-        st.session_state.bundle_published = True
-except Exception:
-    pass
+    server.publish_bundle(uid, messenger.publish_bundle())
+    st.session_state.bundle_published = True
+except Exception as e:
+    st.warning(f"Не удалось опубликовать bundle: {e}")
 
 if "pending_peer" in st.session_state:
     invited_id = st.session_state.pop("pending_peer")
     process_invite(invited_id, uid, messenger, peers, history, server)
 
-# --- Приём сообщений ---
+# ---------- Приём сообщений ----------
 try:
     incoming = server.fetch(uid)
     if incoming:
@@ -338,18 +317,18 @@ try:
                     history[msg.sender].append(("in", text, time.time()))
                 except SecurityError as e:
                     history[msg.sender].append(("err", str(e), time.time()))
-            except Exception:
-                pass
+            except Exception as e:
+                st.warning(f"Не удалось разобрать входящее: {e}")
         save_client_state(uid, messenger, history, peers)
         st.rerun()
-except Exception:
-    pass
+except Exception as e:
+    st.warning(f"Ошибка получения сообщений: {type(e).__name__}: {e}")
 
 # ============================================================
 #  САЙДБАР
 # ============================================================
 with st.sidebar:
-    st.markdown(f"### 🔒 SecureChat")
+    st.markdown("### 🔒 SecureChat")
     st.markdown(
         f'<div style="display:flex;align-items:center;margin-bottom:8px;">'
         f'<span class="avatar">{initials(display_of(uid))}</span>'
@@ -359,7 +338,6 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    # --- Админ-панель: только у админа ---
     if is_admin:
         with st.expander("🛠️ Админ-панель", expanded=False):
             try:
@@ -367,8 +345,8 @@ with st.sidebar:
                 c1, c2 = st.columns(2)
                 c1.metric("Всего", stats.get("total", 0))
                 c2.metric("Онлайн", stats.get("online", 0))
-            except Exception:
-                pass
+            except Exception as e:
+                st.warning(f"stats: {e}")
             if st.button("🗑️ Очистить базу данных", type="primary", use_container_width=True):
                 try:
                     server.clear_db()
@@ -379,12 +357,10 @@ with st.sidebar:
                 except Exception as e:
                     st.error(f"Не удалось очистить: {e}")
 
-    # --- Ссылка-приглашение: у всех ---
-    with st.expander("https://secure-chat-keczmicahwbzwxor46tlle.streamlit.app", expanded=False):
+    with st.expander("🔗 Моя ссылка-приглашение", expanded=False):
         st.code(f"{BASE_URL}/?peer={uid}", language=None)
         st.caption("Отправьте другу. Пока вы онлайн — он сразу попадёт в чат.")
 
-    # --- Поиск пользователя ---
     st.markdown("#### 🔍 Найти пользователя")
     search_nick = st.text_input("Username", placeholder="alex",
                                 key="search_nick", label_visibility="collapsed")
@@ -411,8 +387,9 @@ with st.sidebar:
                     st.rerun()
                 except SecurityError as e:
                     st.error(f"⚠ {e}")
+                except Exception as e:
+                    st.error(f"{type(e).__name__}: {e}")
 
-    # --- Список чатов ---
     st.markdown("#### 💬 Чаты")
     if "active_peer" not in st.session_state:
         st.session_state.active_peer = peers[0] if peers else None
@@ -461,7 +438,6 @@ if not active:
     st.markdown('<div class="auth-wrap">', unsafe_allow_html=True)
     st.markdown(f"## 👋 Привет, {display_of(uid)}!")
     st.caption("Этот мессенджер использует сквозное шифрование (X3DH + Double Ratchet).")
-
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("#### Добавить чат")
     new_contact = st.text_input(
@@ -474,7 +450,6 @@ if not active:
     st.markdown('</div>', unsafe_allow_html=True)
 
 else:
-    # ---- шапка чата ----
     st.markdown(
         f'<div class="card" style="display:flex;align-items:center;">'
         f'<span class="avatar">{initials(display_of(active))}</span>'
@@ -508,6 +483,6 @@ else:
         except SecurityError as e:
             st.error(f"Ошибка шифрования: {e}")
         except Exception as e:
-            st.error(f"Ошибка сервера: {e}")
+            st.error(f"Ошибка сервера: {type(e).__name__}: {e}")
 
 st_autorefresh(interval=2000, key="poll")
