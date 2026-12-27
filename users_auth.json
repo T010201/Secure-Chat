@@ -1,0 +1,8 @@
+{
+  "alice": {
+    "pwd_hash": "$2b$12$...",
+    "display_name": "Алекс",
+    "created_at": 1735...,
+    "is_admin": false
+  }
+}
