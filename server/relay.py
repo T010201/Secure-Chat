@@ -1,8 +1,36 @@
 """server/relay.py — недоверенный релей на SQLite (общий для всех сессий)."""
-import sqlite3, json, time, os, threading
+import sqlite3, json, time, os, threading, base64
 
 DB_PATH = "/tmp/relay.db"
 _lock = threading.Lock()
+
+# Ключи, которые в bundle должны быть bytes (для X25519)
+_BYTES_FIELDS = {
+    "ik_pub", "spk_pub", "spk_sig", "opk_pub", "opk_sig",
+    "identity_key", "signed_prekey", "one_time_prekey",
+}
+
+
+def _to_json_safe(obj):
+    """bytes → base64-строка, рекурсивно."""
+    if isinstance(obj, bytes):
+        return {"__b64__": base64.b64encode(obj).decode("ascii")}
+    if isinstance(obj, dict):
+        return {k: _to_json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_json_safe(v) for v in obj]
+    return obj
+
+
+def _from_json_safe(obj):
+    """base64-обёртка → bytes, рекурсивно."""
+    if isinstance(obj, dict):
+        if set(obj.keys()) == {"__b64__"}:
+            return base64.b64decode(obj["__b64__"])
+        return {k: _from_json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_from_json_safe(v) for v in obj]
+    return obj
 
 
 class RelayServer:
@@ -38,11 +66,13 @@ class RelayServer:
             print(f"DB init error: {e}")
             raise
 
+    # ---------- bundles ----------
     def publish_bundle(self, username: str, bundle: dict):
+        safe = _to_json_safe(bundle)
         with _lock, self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO bundles(username, bundle, ts) VALUES (?,?,?)",
-                (username, json.dumps(bundle), time.time()),
+                (username, json.dumps(safe), time.time()),
             )
             conn.commit()
 
@@ -51,8 +81,11 @@ class RelayServer:
             row = conn.execute(
                 "SELECT bundle FROM bundles WHERE username=?", (username,)
             ).fetchone()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        return _from_json_safe(json.loads(row[0]))
 
+    # ---------- messages ----------
     def deliver(self, raw: str):
         try:
             data = json.loads(raw)
@@ -77,11 +110,13 @@ class RelayServer:
             if rows:
                 ids = [r[0] for r in rows]
                 conn.execute(
-                    f"DELETE FROM messages WHERE id IN ({','.join('?' * len(ids))})", ids
+                    f"DELETE FROM messages WHERE id IN ({','.join('?' * len(ids))})",
+                    ids,
                 )
                 conn.commit()
         return [r[1] for r in rows]
 
+    # ---------- heartbeat / stats ----------
     def heartbeat(self, username: str):
         with _lock, self._conn() as conn:
             conn.execute(

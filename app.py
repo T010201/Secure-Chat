@@ -12,9 +12,9 @@ from server.relay import RelayServer
 # ============================================================
 #  НАСТРОЙКИ АДМИНА
 # ============================================================
-ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin12345")
-ADMIN_DISPLAY_NAME = "Администратор"
+ADMIN_USERNAME = "DarKing"
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "281218")
+ADMIN_DISPLAY_NAME = "DarKing"
 
 BASE_URL = os.environ.get(
     "BASE_URL", "https://secure-chat-keczmicahwbzwxor46tlle.streamlit.app"
@@ -296,7 +296,7 @@ try:
     server.publish_bundle(uid, messenger.publish_bundle())
     st.session_state.bundle_published = True
 except Exception as e:
-    st.warning(f"Не удалось опубликовать bundle: {e}")
+    st.warning(f"Не удалось опубликовать bundle: {type(e).__name__}: {e}")
 
 if "pending_peer" in st.session_state:
     invited_id = st.session_state.pop("pending_peer")
