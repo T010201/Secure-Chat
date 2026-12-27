@@ -83,7 +83,7 @@ class DoubleRatchet:
 
     def init_initiator(self, sk, their_spk_pub):
         self.DHs_priv = X25519PrivateKey.generate()
-        self.DHs_pub = pub_bytes(self.DHs_priv)
+        self.DHs_pub = pub_bytes(self.DHs_priv.public_key())
         self.DHr = their_spk_pub
         self.RK, self.CKs = self._kdf_rk(sk, self.DHs_priv.exchange(x_pub(their_spk_pub)))
 
