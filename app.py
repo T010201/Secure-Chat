@@ -1,7 +1,10 @@
 """app.py — E2EE-мессенджер с паролями и авторизацией."""
-import json, os, time, re, hashlib
+import json, os, time, re, hashlib, secrets
 import streamlit as st
 from streamlit_autorefresh import st_autorefresh
+import bcrypt
+from collections import defaultdict
+from streamlit_cookies_controller import CookieController
 
 from client.messenger import Messenger, SecurityError, WireMessage
 from server.relay import RelayServer
@@ -13,8 +16,9 @@ ADMIN_USERNAME = "admin"
 # ---------- persisted client state ----------
 STATE_DIR = os.path.join(os.path.dirname(__file__), "client_state")
 os.makedirs(STATE_DIR, exist_ok=True)
-AUTH_FILE = os.path.join(STATE_DIR, "users_auth.json") # Файл с паролями
+AUTH_FILE = os.path.join(STATE_DIR, "users_auth.json")  # Файл с паролями
 server = RelayServer()
+cookies = CookieController()
 
 def _path(uid): return os.path.join(STATE_DIR, f"{uid}.json")
 
@@ -28,8 +32,39 @@ def load_auth():
 def save_auth(db):
     with open(AUTH_FILE, "w") as f: json.dump(db, f)
 
-def hash_pwd(pwd):
-    return hashlib.sha256(pwd.encode()).hexdigest()
+def hash_pwd(pwd: str) -> str:
+    return bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
+
+def verify_pwd(pwd: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pwd.encode(), hashed.encode())
+    except Exception:
+        return False
+
+def check_and_upgrade(login_name, pwd, auth_db):
+    """Проверяет пароль; старые sha256-хэши апгрейдит до bcrypt."""
+    stored = auth_db.get(login_name)
+    if not stored:
+        return False
+    # старый формат sha256 = 64 hex-символа
+    if len(stored) == 64 and all(c in "0123456789abcdef" for c in stored):
+        if hashlib.sha256(pwd.encode()).hexdigest() == stored:
+            auth_db[login_name] = hash_pwd(pwd)
+            save_auth(auth_db)
+            return True
+        return False
+    return verify_pwd(pwd, stored)
+
+# --- Rate limit на вход ---
+_attempts = defaultdict(list)
+
+def _too_many_attempts(name: str) -> bool:
+    now = time.time()
+    _attempts[name] = [t for t in _attempts[name] if now - t < 300]
+    return len(_attempts[name]) >= 5
+
+def _register_fail(name: str):
+    _attempts[name].append(time.time())
 
 def _valid_username(value) -> bool:
     if not value or not isinstance(value, str): return False
@@ -66,6 +101,12 @@ div.stButton > button { text-align: left; justify-content: flex-start; }
 
 # ---------- ЭКРАН АВТОРИЗАЦИИ ----------
 if "authenticated_user" not in st.session_state:
+    # пробуем восстановить сессию из cookie
+    tok = cookies.get("sid")
+    if tok and tok in st.session_state.get("_sessions", {}):
+        st.session_state["authenticated_user"] = st.session_state["_sessions"][tok]
+
+if "authenticated_user" not in st.session_state:
     st.title("🔒 Вход в SecureChat")
 
     auth_db = load_auth()
@@ -78,13 +119,19 @@ if "authenticated_user" not in st.session_state:
 
         if st.button("Войти", type="primary", use_container_width=True):
             login_name = login_name.strip()
-            if login_name in auth_db and auth_db[login_name] == hash_pwd(login_pwd):
+            if _too_many_attempts(login_name):
+                st.error("Слишком много попыток. Подождите 5 минут.")
+            elif check_and_upgrade(login_name, login_pwd, auth_db):
+                token = secrets.token_urlsafe(32)
+                st.session_state.setdefault("_sessions", {})[token] = login_name
+                cookies.set("sid", token, max_age=30 * 24 * 3600)
                 st.session_state["authenticated_user"] = login_name
                 # Если в URL была ссылка-приглашение, сохраняем её
                 if "peer" in st.query_params:
                     st.session_state["pending_peer"] = st.query_params["peer"]
                 st.rerun()
             else:
+                _register_fail(login_name)
                 st.error("❌ Неверное имя или пароль.")
 
     # РЕГИСТРАЦИЯ
@@ -106,6 +153,9 @@ if "authenticated_user" not in st.session_state:
             else:
                 auth_db[reg_name] = hash_pwd(reg_pwd)
                 save_auth(auth_db)
+                token = secrets.token_urlsafe(32)
+                st.session_state.setdefault("_sessions", {})[token] = reg_name
+                cookies.set("sid", token, max_age=30 * 24 * 3600)
                 st.session_state["authenticated_user"] = reg_name
                 if "peer" in st.query_params:
                     st.session_state["pending_peer"] = st.query_params["peer"]
@@ -230,9 +280,41 @@ with st.sidebar:
             st.info("Вы можете отправлять сообщения. Чтобы пригласить кого-то, попросите у него ссылку вида `?peer=...`")
 
         if st.button("🚪 Выйти из аккаунта"):
+            tok = cookies.get("sid")
+            if tok:
+                st.session_state.get("_sessions", {}).pop(tok, None)
+                cookies.remove("sid")
             st.session_state.clear()
             st.rerun()
 
+    # ---------- ПОИСК ПОЛЬЗОВАТЕЛЯ ----------
+    st.subheader("🔍 Найти пользователя")
+    search_nick = st.text_input("Ник", placeholder="alex", key="search_nick", label_visibility="collapsed")
+    if st.button("Найти и открыть чат", use_container_width=True, key="btn_find"):
+        search_nick = search_nick.strip()
+        if not _valid_username(search_nick):
+            st.error("Ник: 3–20 символов, латиница/цифры/_")
+        elif search_nick == uid:
+            st.warning("Это вы 🙂")
+        elif search_nick in peers:
+            st.session_state.active_peer = search_nick
+            st.rerun()
+        else:
+            bundle = server.fetch_bundle(search_nick)
+            if not bundle:
+                st.error(f"@{search_nick} не в сети или не существует.\nПопросите его зайти и повторите.")
+            else:
+                try:
+                    messenger.start_session(search_nick, bundle)
+                    peers.append(search_nick)
+                    history.setdefault(search_nick, [])
+                    save_client_state(uid, messenger, history, peers)
+                    st.session_state.active_peer = search_nick
+                    st.rerun()
+                except SecurityError as e:
+                    st.error(f"⚠ {e}")
+
+    # ---------- СПИСОК ЧАТОВ ----------
     st.subheader("💬 Ваши чаты")
 
     if "active_peer" not in st.session_state:
@@ -242,9 +324,21 @@ with st.sidebar:
         st.info("Нет чатов.")
     else:
         for p in peers:
-            is_active = (st.session_state.active_peer == p)
-            btn_type = "primary" if is_active else "secondary"
-            if st.button(f"👤 {p}", key=f"btn_{p}", use_container_width=True, type=btn_type):
+            last = history.get(p, [])
+            preview, when = "", ""
+            if last:
+                direction, text, ts = last[-1]
+                mark = "Вы: " if direction == "out" else ""
+                short = text[:30] + ("…" if len(text) > 30 else "")
+                preview = f"{mark}{short}"
+                when = time.strftime("%H:%M", time.localtime(ts))
+            label = f"**{p}**"
+            if when:
+                label += f"  ·  {when}"
+            if preview:
+                label += f"\n{preview}"
+            btn_type = "primary" if st.session_state.get("active_peer") == p else "secondary"
+            if st.button(label, key=f"btn_{p}", use_container_width=True, type=btn_type):
                 st.session_state.active_peer = p
                 st.rerun()
 
@@ -262,7 +356,10 @@ if not active:
 
     if not is_admin:
         st.subheader("Подключиться к другу")
-        new_link = st.text_input("Вставьте ссылку от друга", placeholder="https://...?peer=alex")
+        new_link = st.text_input(
+            "Введите ник или вставьте ссылку",
+            placeholder="alex   или   https://...?peer=alex"
+        )
         if st.button("Подключиться", use_container_width=True, type="primary"):
             process_invite(new_link, uid, messenger, peers, history, server)
     else:
