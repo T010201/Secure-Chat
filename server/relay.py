@@ -1,4 +1,4 @@
-"""server/relay.py — недоверенный релей на SQLite (файл рядом с проектом)."""
+"""server/relay.py — релей на SQLite (файл рядом с проектом) + авто-миграция схемы."""
 import sqlite3, json, time, os, threading, base64
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "relay.db")
@@ -6,7 +6,6 @@ _lock = threading.Lock()
 
 
 def _to_json_safe(obj):
-    """bytes → base64-обёртка, рекурсивно."""
     if isinstance(obj, bytes):
         return {"__b64__": base64.b64encode(obj).decode("ascii")}
     if isinstance(obj, dict):
@@ -17,7 +16,6 @@ def _to_json_safe(obj):
 
 
 def _from_json_safe(obj):
-    """base64-обёртка → bytes, рекурсивно."""
     if isinstance(obj, dict):
         if set(obj.keys()) == {"__b64__"}:
             return base64.b64decode(obj["__b64__"])
@@ -40,6 +38,15 @@ class RelayServer:
     def _init_db(self):
         try:
             with _lock, self._conn() as conn:
+                # Если таблица bundles старая (без username) — дропаем всё
+                cur = conn.execute("PRAGMA table_info(bundles)")
+                cols = [row[1] for row in cur.fetchall()]
+                if cols and "username" not in cols:
+                    conn.execute("DROP TABLE IF EXISTS bundles")
+                    conn.execute("DROP TABLE IF EXISTS messages")
+                    conn.execute("DROP TABLE IF EXISTS heartbeats")
+                    conn.commit()
+
                 conn.execute("""CREATE TABLE IF NOT EXISTS bundles (
                     username TEXT PRIMARY KEY,
                     bundle   TEXT NOT NULL,
@@ -118,6 +125,13 @@ class RelayServer:
                 (username, time.time()),
             )
             conn.commit()
+
+    def is_online(self, username: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT ts FROM heartbeats WHERE username=?", (username,)
+            ).fetchone()
+        return bool(row and time.time() - row[0] < 30)
 
     def stats(self):
         now = time.time()

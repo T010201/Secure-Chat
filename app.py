@@ -1,4 +1,4 @@
-"""app.py — E2EE-мессенджер: аккаунты как в Инсте, админ без регистрации, общий релей на SQLite."""
+"""app.py — SecureChat: зимняя тема, интерфейс как в WhatsApp/Telegram."""
 import json, os, time, re, hashlib, secrets
 import streamlit as st
 from streamlit_autorefresh import st_autorefresh
@@ -10,10 +10,10 @@ from client.messenger import Messenger, SecurityError, WireMessage
 from server.relay import RelayServer
 
 # ============================================================
-#  НАСТРОЙКИ АДМИНА
+#  НАСТРОЙКИ
 # ============================================================
-ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin12345")
+ADMIN_USERNAME = "DarKing"
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "mlt281218")
 ADMIN_DISPLAY_NAME = "Администратор"
 
 BASE_URL = os.environ.get(
@@ -118,30 +118,150 @@ def save_client_state(uid, messenger, history, peers):
         st.warning(f"Не удалось сохранить состояние: {e}")
 
 # ============================================================
-#  UI
+#  ЗИМНЯЯ ТЕМА + СТИЛИ
 # ============================================================
-st.set_page_config(page_title="SecureChat", page_icon="🔒", layout="wide",
-                   initial_sidebar_state="expanded")
+st.set_page_config(page_title="SecureChat ❄️", page_icon="❄️", layout="wide",
+                   initial_sidebar_state="collapsed")
 
 st.markdown("""
 <style>
-:root { --bg:#0e1116; --panel:#161b22; --border:#2a313c; --accent:#4f8cff; --muted:#8b949e; }
-html, body, [class*="css"] { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
-.stApp { background: var(--bg); }
-.card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
-        padding: 16px 18px; margin-bottom: 12px; }
-[data-testid="stChatMessage"] { border-radius: 14px !important; padding: 10px 14px !important;
-                                margin-bottom: 8px !important; border: 1px solid var(--border); }
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background:#1f3a5f !important; }
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) { background:#1b1f27 !important; }
-div.stButton > button { text-align:left; justify-content:flex-start; width:100%;
-                        border-radius:10px; padding:10px 12px; }
-.auth-wrap { max-width:420px; margin:40px auto 0 auto; }
-.auth-title { text-align:center; font-size:28px; font-weight:700; margin-bottom:6px; }
-.auth-sub   { text-align:center; color:var(--muted); margin-bottom:22px; }
-.avatar { display:inline-flex; align-items:center; justify-content:center;
-          width:38px; height:38px; border-radius:50%; background:var(--accent);
-          color:#fff; font-weight:700; margin-right:10px; }
+:root {
+  --bg-deep:#0a1220;
+  --bg-panel:#101a2e;
+  --bg-card:#16233d;
+  --border:#22314f;
+  --accent:#5aa9ff;
+  --accent2:#8fd3ff;
+  --muted:#8fa3c7;
+  --text:#eaf2ff;
+  --bubble-in:#1e2d4a;
+  --bubble-out:#2f6fd0;
+}
+
+html, body, [class*="css"] {
+  font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--text);
+}
+
+/* Фон с зимним градиентом и «снегом» */
+.stApp {
+  background:
+    radial-gradient(1200px 600px at 10% -10%, rgba(143,211,255,0.15), transparent 60%),
+    radial-gradient(900px 500px at 110% 10%, rgba(90,169,255,0.12), transparent 55%),
+    linear-gradient(180deg, #0a1220 0%, #0d1729 40%, #0a1220 100%);
+  background-attachment: fixed;
+}
+
+/* Снежинки на фоне */
+.stApp::before {
+  content: "❄  ❅   ❄    ❅  ❄   ❅    ❄  ❅   ❄";
+  position: fixed;
+  top: -10px; left: 0; right: 0;
+  text-align: center;
+  font-size: 26px;
+  letter-spacing: 40px;
+  color: rgba(200,230,255,0.18);
+  pointer-events: none;
+  z-index: 0;
+  animation: snow 18s linear infinite;
+}
+@keyframes snow {
+  0%   { transform: translateY(-20px); }
+  100% { transform: translateY(110vh); }
+}
+
+/* Карточки */
+.card {
+  background: linear-gradient(180deg, rgba(22,35,61,0.95), rgba(16,26,46,0.95));
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+}
+
+/* Пузыри сообщений */
+[data-testid="stChatMessage"] {
+  border-radius: 16px !important;
+  padding: 10px 14px !important;
+  margin-bottom: 8px !important;
+  border: 1px solid var(--border);
+  max-width: 78%;
+}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  background: var(--bubble-out) !important;
+  margin-left: auto !important;
+  border-bottom-right-radius: 4px !important;
+}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) {
+  background: var(--bubble-in) !important;
+  margin-right: auto !important;
+  border-bottom-left-radius: 4px !important;
+}
+
+/* Кнопки */
+div.stButton > button {
+  text-align: left;
+  justify-content: flex-start;
+  width: 100%;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: rgba(22,35,61,0.8);
+  border: 1px solid var(--border);
+  color: var(--text);
+  transition: all .15s ease;
+}
+div.stButton > button:hover {
+  border-color: var(--accent);
+  background: rgba(90,169,255,0.12);
+}
+div.stButton > button[kind="primary"] {
+  background: linear-gradient(180deg, #3d7fe0, #2f6fd0);
+  border-color: #2f6fd0;
+  color: #fff;
+}
+
+/* Поля ввода */
+input, textarea {
+  background: rgba(10,18,32,0.8) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 10px !important;
+  color: var(--text) !important;
+}
+
+/* Вход по центру */
+.auth-wrap { max-width: 420px; margin: 40px auto 0 auto; }
+.auth-title { text-align: center; font-size: 30px; font-weight: 800;
+              letter-spacing: 1px; margin-bottom: 6px;
+              background: linear-gradient(90deg,#8fd3ff,#5aa9ff,#c9e8ff);
+              -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+.auth-sub   { text-align: center; color: var(--muted); margin-bottom: 22px; }
+
+/* Аватар */
+.avatar {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:40px; height:40px; border-radius:50%;
+  background: linear-gradient(135deg,#5aa9ff,#8fd3ff);
+  color:#fff; font-weight:800; margin-right:10px; flex-shrink:0;
+  box-shadow: 0 0 0 2px rgba(143,211,255,0.35);
+}
+
+/* Список чатов */
+.chat-item { display:flex; align-items:center; padding:10px 12px;
+             border-radius:12px; border:1px solid var(--border);
+             background: rgba(22,35,61,0.6); margin-bottom:8px; }
+.chat-preview { color: var(--muted); font-size: 12px; white-space: nowrap;
+                overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+
+.online-dot { width:10px; height:10px; border-radius:50%;
+              background:#39d98a; display:inline-block; margin-right:6px;
+              box-shadow:0 0 8px #39d98a; }
+.offline-dot { width:10px; height:10px; border-radius:50%;
+               background:#55627a; display:inline-block; margin-right:6px; }
+
+/* Скрыть лишний сайдбар-хедер */
+section[data-testid="stSidebar"] { background: rgba(10,18,32,0.9) !important;
+                                    border-right: 1px solid var(--border); }
 </style>
 """, unsafe_allow_html=True)
 
@@ -174,7 +294,7 @@ if "authenticated_user" not in st.session_state:
 if "authenticated_user" not in st.session_state:
     auth_db = load_auth()
     st.markdown('<div class="auth-wrap">', unsafe_allow_html=True)
-    st.markdown('<div class="auth-title">🔒 SecureChat</div>', unsafe_allow_html=True)
+    st.markdown('<div class="auth-title">❄️ SecureChat</div>', unsafe_allow_html=True)
     st.markdown('<div class="auth-sub">Сквозное шифрование · аккаунты как в Instagram</div>',
                 unsafe_allow_html=True)
 
@@ -294,7 +414,6 @@ peers: list = st.session_state.peers
 try:
     server.heartbeat(uid)
     server.publish_bundle(uid, messenger.publish_bundle())
-    st.session_state.bundle_published = True
 except Exception as e:
     st.warning(f"Не удалось опубликовать bundle: {type(e).__name__}: {e}")
 
@@ -325,15 +444,15 @@ except Exception as e:
     st.warning(f"Ошибка получения сообщений: {type(e).__name__}: {e}")
 
 # ============================================================
-#  САЙДБАР
+#  САЙДБАР (профиль, поиск, чаты)
 # ============================================================
 with st.sidebar:
-    st.markdown("### 🔒 SecureChat")
+    st.markdown("### ❄️ SecureChat")
     st.markdown(
-        f'<div style="display:flex;align-items:center;margin-bottom:8px;">'
+        f'<div class="card" style="display:flex;align-items:center;">'
         f'<span class="avatar">{initials(display_of(uid))}</span>'
         f'<div><b>{display_of(uid)}</b><br>'
-        f'<span style="color:#8b949e;font-size:12px;">@{uid}'
+        f'<span style="color:#8fa3c7;font-size:12px;">@{uid}'
         f'{" · админ" if is_admin else ""}</span></div></div>',
         unsafe_allow_html=True,
     )
@@ -403,10 +522,12 @@ with st.sidebar:
             if last:
                 direction, text, ts = last[-1]
                 mark = "Вы: " if direction == "out" else ""
-                short = text[:28] + ("…" if len(text) > 28 else "")
+                short = text[:26] + ("…" if len(text) > 26 else "")
                 preview = f"{mark}{short}"
                 when = time.strftime("%H:%M", time.localtime(ts))
-            label = f"**{display_of(p)}**  ·  @{p}"
+            online = server.is_online(p)
+            dot = '<span class="online-dot"></span>' if online else '<span class="offline-dot"></span>'
+            label = f"{display_of(p)}  ·  @{p}"
             if when: label += f"\n{when}"
             if preview: label += f"  {preview}"
             btn_type = "primary" if st.session_state.get("active_peer") == p else "secondary"
@@ -436,7 +557,7 @@ if not active and peers:
 
 if not active:
     st.markdown('<div class="auth-wrap">', unsafe_allow_html=True)
-    st.markdown(f"## 👋 Привет, {display_of(uid)}!")
+    st.markdown(f"## ❄️ Привет, {display_of(uid)}!")
     st.caption("Этот мессенджер использует сквозное шифрование (X3DH + Double Ratchet).")
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("#### Добавить чат")
@@ -450,12 +571,16 @@ if not active:
     st.markdown('</div>', unsafe_allow_html=True)
 
 else:
+    online = server.is_online(active)
+    status = "в сети" if online else "не в сети"
+    dot = '<span class="online-dot"></span>' if online else '<span class="offline-dot"></span>'
     st.markdown(
         f'<div class="card" style="display:flex;align-items:center;">'
         f'<span class="avatar">{initials(display_of(active))}</span>'
         f'<div><b style="font-size:18px;">{display_of(active)}</b> '
-        f'<span style="color:#8b949e;">@{active}</span><br>'
-        f'<span style="color:#8b949e;font-size:12px;">🔒 сквозное шифрование</span></div></div>',
+        f'<span style="color:#8fa3c7;">@{active}</span><br>'
+        f'{dot}<span style="color:#8fa3c7;font-size:12px;">{status} · 🔒 сквозное шифрование</span>'
+        f'</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -464,7 +589,7 @@ else:
             st.code(messenger.trusted[active]["fingerprint"], language="text")
             st.caption("Если отпечатки совпадают — MITM исключён.")
 
-    with st.container(height=500):
+    with st.container(height=520):
         for direction, text, ts in history.get(active, []):
             if direction == "in":
                 with st.chat_message("assistant", avatar="👤"): st.write(text)
