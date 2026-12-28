@@ -36,36 +36,32 @@ class RelayServer:
         return conn
 
     def _init_db(self):
-        try:
-            with _lock, self._conn() as conn:
-                # Если таблица bundles старая (без username) — дропаем всё
-                cur = conn.execute("PRAGMA table_info(bundles)")
-                cols = [row[1] for row in cur.fetchall()]
-                if cols and "username" not in cols:
-                    conn.execute("DROP TABLE IF EXISTS bundles")
-                    conn.execute("DROP TABLE IF EXISTS messages")
-                    conn.execute("DROP TABLE IF EXISTS heartbeats")
-                    conn.commit()
+    try:
+        with _lock, self._conn() as conn:
+            conn.execute("DROP TABLE IF EXISTS bundles")
+            conn.execute("DROP TABLE IF EXISTS messages")
+            conn.execute("DROP TABLE IF EXISTS heartbeats")
+            conn.commit()
 
-                conn.execute("""CREATE TABLE IF NOT EXISTS bundles (
-                    username TEXT PRIMARY KEY,
-                    bundle   TEXT NOT NULL,
-                    ts       REAL NOT NULL
-                )""")
-                conn.execute("""CREATE TABLE IF NOT EXISTS messages (
-                    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                    recipient TEXT NOT NULL,
-                    payload   TEXT NOT NULL,
-                    ts        REAL NOT NULL
-                )""")
-                conn.execute("""CREATE TABLE IF NOT EXISTS heartbeats (
-                    username TEXT PRIMARY KEY,
-                    ts       REAL NOT NULL
-                )""")
-                conn.commit()
-        except Exception as e:
-            print(f"DB init error: {e}")
-            raise
+            conn.execute("""CREATE TABLE bundles (
+                username TEXT PRIMARY KEY,
+                bundle   TEXT NOT NULL,
+                ts       REAL NOT NULL
+            )""")
+            conn.execute("""CREATE TABLE messages (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                recipient TEXT NOT NULL,
+                payload   TEXT NOT NULL,
+                ts        REAL NOT NULL
+            )""")
+            conn.execute("""CREATE TABLE heartbeats (
+                username TEXT PRIMARY KEY,
+                ts       REAL NOT NULL
+            )""")
+            conn.commit()
+    except Exception as e:
+        print(f"DB init error: {e}")
+        raise
 
     # ---------- bundles ----------
     def publish_bundle(self, username: str, bundle: dict):
