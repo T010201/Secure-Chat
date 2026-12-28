@@ -1,9 +1,8 @@
-"""server/relay.py — релей на SQLite (файл рядом с проектом) + авто-миграция схемы."""
+"""server/relay.py — SQLite-релей, жёсткий сброс схемы при старте."""
 import sqlite3, json, time, os, threading, base64
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "relay.db")
 _lock = threading.Lock()
-
 
 def _to_json_safe(obj):
     if isinstance(obj, bytes):
@@ -14,7 +13,6 @@ def _to_json_safe(obj):
         return [_to_json_safe(v) for v in obj]
     return obj
 
-
 def _from_json_safe(obj):
     if isinstance(obj, dict):
         if set(obj.keys()) == {"__b64__"}:
@@ -23,7 +21,6 @@ def _from_json_safe(obj):
     if isinstance(obj, list):
         return [_from_json_safe(v) for v in obj]
     return obj
-
 
 class RelayServer:
     def __init__(self, db_path: str = DB_PATH):
@@ -36,13 +33,11 @@ class RelayServer:
         return conn
 
     def _init_db(self):
-    try:
         with _lock, self._conn() as conn:
             conn.execute("DROP TABLE IF EXISTS bundles")
             conn.execute("DROP TABLE IF EXISTS messages")
             conn.execute("DROP TABLE IF EXISTS heartbeats")
             conn.commit()
-
             conn.execute("""CREATE TABLE bundles (
                 username TEXT PRIMARY KEY,
                 bundle   TEXT NOT NULL,
@@ -59,83 +54,52 @@ class RelayServer:
                 ts       REAL NOT NULL
             )""")
             conn.commit()
-    except Exception as e:
-        print(f"DB init error: {e}")
-        raise
 
-    # ---------- bundles ----------
-    def publish_bundle(self, username: str, bundle: dict):
+    def publish_bundle(self, username, bundle):
         safe = _to_json_safe(bundle)
         with _lock, self._conn() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO bundles(username, bundle, ts) VALUES (?,?,?)",
-                (username, json.dumps(safe), time.time()),
-            )
+            conn.execute("INSERT OR REPLACE INTO bundles(username,bundle,ts) VALUES (?,?,?)",
+                         (username, json.dumps(safe), time.time()))
             conn.commit()
 
-    def fetch_bundle(self, username: str):
+    def fetch_bundle(self, username):
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT bundle FROM bundles WHERE username=?", (username,)
-            ).fetchone()
-        if not row:
-            return None
-        return _from_json_safe(json.loads(row[0]))
+            row = conn.execute("SELECT bundle FROM bundles WHERE username=?", (username,)).fetchone()
+        return _from_json_safe(json.loads(row[0])) if row else None
 
-    # ---------- messages ----------
-    def deliver(self, raw: str):
-        try:
-            data = json.loads(raw)
-            recipient = data.get("to") or data.get("recipient")
-        except Exception:
-            recipient = None
-        if not recipient:
-            raise ValueError("WireMessage без получателя")
+    def deliver(self, raw):
+        data = json.loads(raw)
+        recipient = data.get("to") or data.get("recipient")
         with _lock, self._conn() as conn:
-            conn.execute(
-                "INSERT INTO messages(recipient, payload, ts) VALUES (?,?,?)",
-                (recipient, raw, time.time()),
-            )
+            conn.execute("INSERT INTO messages(recipient,payload,ts) VALUES (?,?,?)",
+                         (recipient, raw, time.time()))
             conn.commit()
 
-    def fetch(self, username: str):
+    def fetch(self, username):
         with _lock, self._conn() as conn:
-            rows = conn.execute(
-                "SELECT id, payload FROM messages WHERE recipient=? ORDER BY id",
-                (username,),
-            ).fetchall()
+            rows = conn.execute("SELECT id,payload FROM messages WHERE recipient=? ORDER BY id", (username,)).fetchall()
             if rows:
                 ids = [r[0] for r in rows]
-                conn.execute(
-                    f"DELETE FROM messages WHERE id IN ({','.join('?' * len(ids))})",
-                    ids,
-                )
+                conn.execute(f"DELETE FROM messages WHERE id IN ({','.join('?'*len(ids))})", ids)
                 conn.commit()
         return [r[1] for r in rows]
 
-    # ---------- heartbeat / stats ----------
-    def heartbeat(self, username: str):
+    def heartbeat(self, username):
         with _lock, self._conn() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO heartbeats(username, ts) VALUES (?,?)",
-                (username, time.time()),
-            )
+            conn.execute("INSERT OR REPLACE INTO heartbeats(username,ts) VALUES (?,?)",
+                         (username, time.time()))
             conn.commit()
 
-    def is_online(self, username: str) -> bool:
+    def is_online(self, username):
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT ts FROM heartbeats WHERE username=?", (username,)
-            ).fetchone()
+            row = conn.execute("SELECT ts FROM heartbeats WHERE username=?", (username,)).fetchone()
         return bool(row and time.time() - row[0] < 30)
 
     def stats(self):
         now = time.time()
         with self._conn() as conn:
             total = conn.execute("SELECT COUNT(*) FROM bundles").fetchone()[0]
-            online = conn.execute(
-                "SELECT COUNT(*) FROM heartbeats WHERE ts > ?", (now - 30,)
-            ).fetchone()[0]
+            online = conn.execute("SELECT COUNT(*) FROM heartbeats WHERE ts > ?", (now - 30,)).fetchone()[0]
         return {"total": total, "online": online}
 
     def clear_db(self):
