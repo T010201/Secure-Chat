@@ -1,8 +1,30 @@
-"""server/relay.py — SQLite-релей, жёсткий сброс схемы при старте."""
-import sqlite3, json, time, os, threading, base64
+"""server/relay.py — релей через Supabase REST API."""
+import os, json, time, base64
+import urllib.request, urllib.error
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "relay.db")
-_lock = threading.Lock()
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+
+
+def _headers():
+    return {
+        "apikey": SUPABASE_KEY,
+        "Content-Type": "application/json",
+        "Prefer": "return=representation",
+    }
+
+
+def _req(method, path, body=None):
+    url = f"{SUPABASE_URL}/rest/v1/{path}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=_headers(), method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Supabase {e.code}: {e.read().decode()}")
+
 
 def _to_json_safe(obj):
     if isinstance(obj, bytes):
@@ -13,6 +35,7 @@ def _to_json_safe(obj):
         return [_to_json_safe(v) for v in obj]
     return obj
 
+
 def _from_json_safe(obj):
     if isinstance(obj, dict):
         if set(obj.keys()) == {"__b64__"}:
@@ -22,89 +45,57 @@ def _from_json_safe(obj):
         return [_from_json_safe(v) for v in obj]
     return obj
 
+
 class RelayServer:
-    def __init__(self, db_path: str = DB_PATH):
-        self.db_path = db_path
-        self._init_db()
-
-    def _conn(self):
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
-
-    def _init_db(self):
-        with _lock, self._conn() as conn:
-            conn.execute("DROP TABLE IF EXISTS bundles")
-            conn.execute("DROP TABLE IF EXISTS messages")
-            conn.execute("DROP TABLE IF EXISTS heartbeats")
-            conn.commit()
-            conn.execute("""CREATE TABLE bundles (
-                username TEXT PRIMARY KEY,
-                bundle   TEXT NOT NULL,
-                ts       REAL NOT NULL
-            )""")
-            conn.execute("""CREATE TABLE messages (
-                id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                recipient TEXT NOT NULL,
-                payload   TEXT NOT NULL,
-                ts        REAL NOT NULL
-            )""")
-            conn.execute("""CREATE TABLE heartbeats (
-                username TEXT PRIMARY KEY,
-                ts       REAL NOT NULL
-            )""")
-            conn.commit()
+    def __init__(self, *args, **kwargs):
+        if not SUPABASE_URL or not SUPABASE_KEY:
+            raise RuntimeError("SUPABASE_URL / SUPABASE_KEY не заданы")
 
     def publish_bundle(self, username, bundle):
         safe = _to_json_safe(bundle)
-        with _lock, self._conn() as conn:
-            conn.execute("INSERT OR REPLACE INTO bundles(username,bundle,ts) VALUES (?,?,?)",
-                         (username, json.dumps(safe), time.time()))
-            conn.commit()
+        _req("POST", "bundles?on_conflict=username", {
+            "username": username, "bundle": safe, "ts": int(time.time()),
+        })
 
     def fetch_bundle(self, username):
-        with self._conn() as conn:
-            row = conn.execute("SELECT bundle FROM bundles WHERE username=?", (username,)).fetchone()
-        return _from_json_safe(json.loads(row[0])) if row else None
+        rows = _req("GET", f"bundles?username=eq.{username}&select=bundle")
+        if not rows:
+            return None
+        return _from_json_safe(rows[0]["bundle"])
 
     def deliver(self, raw):
         data = json.loads(raw)
         recipient = data.get("to") or data.get("recipient")
-        with _lock, self._conn() as conn:
-            conn.execute("INSERT INTO messages(recipient,payload,ts) VALUES (?,?,?)",
-                         (recipient, raw, time.time()))
-            conn.commit()
+        if not recipient:
+            raise ValueError("WireMessage без получателя")
+        _req("POST", "messages", {
+            "recipient": recipient, "payload": raw, "ts": int(time.time()),
+        })
 
     def fetch(self, username):
-        with _lock, self._conn() as conn:
-            rows = conn.execute("SELECT id,payload FROM messages WHERE recipient=? ORDER BY id", (username,)).fetchall()
-            if rows:
-                ids = [r[0] for r in rows]
-                conn.execute(f"DELETE FROM messages WHERE id IN ({','.join('?'*len(ids))})", ids)
-                conn.commit()
-        return [r[1] for r in rows]
+        rows = _req("GET", f"messages?recipient=eq.{username}&order=id.asc&select=id,payload")
+        if not rows:
+            return []
+        ids = ",".join(str(r["id"]) for r in rows)
+        _req("DELETE", f"messages?id=in.({ids})")
+        return [r["payload"] for r in rows]
 
     def heartbeat(self, username):
-        with _lock, self._conn() as conn:
-            conn.execute("INSERT OR REPLACE INTO heartbeats(username,ts) VALUES (?,?)",
-                         (username, time.time()))
-            conn.commit()
+        _req("POST", "heartbeats?on_conflict=username", {
+            "username": username, "ts": int(time.time()),
+        })
 
     def is_online(self, username):
-        with self._conn() as conn:
-            row = conn.execute("SELECT ts FROM heartbeats WHERE username=?", (username,)).fetchone()
-        return bool(row and time.time() - row[0] < 30)
+        rows = _req("GET", f"heartbeats?username=eq.{username}&select=ts")
+        return bool(rows and time.time() - rows[0]["ts"] < 30)
 
     def stats(self):
-        now = time.time()
-        with self._conn() as conn:
-            total = conn.execute("SELECT COUNT(*) FROM bundles").fetchone()[0]
-            online = conn.execute("SELECT COUNT(*) FROM heartbeats WHERE ts > ?", (now - 30,)).fetchone()[0]
-        return {"total": total, "online": online}
+        now = int(time.time())
+        bundles = _req("GET", "bundles?select=username")
+        hb = _req("GET", f"heartbeats?ts=gt.{now-30}&select=username")
+        return {"total": len(bundles or []), "online": len(hb or [])}
 
     def clear_db(self):
-        with _lock, self._conn() as conn:
-            conn.execute("DELETE FROM bundles")
-            conn.execute("DELETE FROM messages")
-            conn.execute("DELETE FROM heartbeats")
-            conn.commit()
+        _req("DELETE", "bundles?username=neq.__none__")
+        _req("DELETE", "messages?id=gt.0")
+        _req("DELETE", "heartbeats?username=neq.__none__")
